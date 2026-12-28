@@ -1,0 +1,2323 @@
+#!/usr/bin/env python3
+"""Drive the real launcher on an explicitly selected Android emulator, using the pinned mock."""
+import argparse, base64, collections, contextlib, hashlib, http.server, importlib.machinery, importlib.util
+import io, json, os, pathlib, re, subprocess, sys, threading, time, uuid, xml.etree.ElementTree as ET
+import copy, datetime, traceback, zoneinfo
+import email.parser, email.policy, urllib.request, urllib.parse, struct, zlib
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PACKAGE = "com.arzumani.hmdroid"
+PROBE = PACKAGE + ".probe"
+
+
+# An invented picture to write on: a light sky over a green hill.
+MEME_ART = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="#cfe4ef"/>'
+            b'<path d="M0 220Q200 120 400 220V300H0z" fill="#6aa36f"/></svg>')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--scenario", required=True, choices=["launcher", "release", "uploads", "native-views", "attention", "gallery", "trip", "offline", "scan", "albums", "catalogue", "recovery", "device-delete", "receipts", "recovery-link", "sync-board", "corrections", "news", "follow", "archive", "widgets", "calendar", "cards", "finance", "style", "storage"])
+    p.add_argument("--apk", type=pathlib.Path, help="Existing signed release APK; required for release scenario")
+    p.add_argument("--trip-only", choices=["tools", "notes", "ai", "import", "rest", "booking"], help="Development subset; never qualifies a full trip report")
+    p.add_argument("--profile-only", action="store_true", help="Development subset of gallery: the 10,000-row measurement alone")
+    p.add_argument("--serial", default="emulator-5554")
+    p.add_argument("--output", type=pathlib.Path, default=None)
+    args = p.parse_args()
+    if args.trip_only and args.scenario != "trip": p.error("--trip-only requires the trip scenario")
+    if not args.serial.startswith("emulator-"): p.error("emulator only; no physical devices")
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    initially_dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip())
+    out = (args.output or ROOT / ("app/build/reports/emulator-launcher-" + uuid.uuid4().hex[:10])).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    with (out / "probe-build.log").open("w") as log:
+        subprocess.run([str(ROOT / "gradlew"), "--no-daemon", ":probe:assembleDebug"], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+    probe_apk = ROOT / "probe/build/outputs/apk/debug/probe-debug.apk"
+    probe_sha = hashlib.sha256(probe_apk.read_bytes()).hexdigest()
+    if args.scenario == "release":
+        if args.apk is None or not args.apk.is_file(): p.error("release scenario requires --apk")
+        apk = args.apk.resolve()
+    else:
+        if args.apk is not None: p.error("launcher scenario builds its own debug APK")
+        with (out / "build.log").open("w") as log:
+            subprocess.run([str(ROOT / "gradlew"), "--no-daemon", ":app:assembleDebug"], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+        apk = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
+    apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+    kit = out / "kit"; kit.mkdir()
+    subprocess.run([sys.executable, str(ROOT / "scripts/verify-pin"), str(kit)], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    sys.path.insert(0, str(kit / "tools"))
+    loader = importlib.machinery.SourceFileLoader("launcher_mock", str(kit / "tools/mock-hmc"))
+    mock = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader)); loader.exec_module(mock)
+    mock.TEST["access_ttl"] = 900 if args.scenario in ["uploads", "native-views", "attention", "gallery", "trip", "offline", "scan", "albums", "catalogue", "recovery", "device-delete", "receipts", "recovery-link", "sync-board", "corrections", "news", "follow", "archive", "widgets", "calendar", "cards", "finance", "style", "storage"] else 45
+    recovery_fixture = {"receipt": None, "delivered": False}
+    recovery_link = {"receipts": {}, "attempts": [], "delivered": False, "undone": False}
+    if args.scenario == "recovery-link":
+        mock.HMC_ATTENTION[:] = []
+    device_delete_requests = []
+    scan_fixture = {"enabled": True, "parts": False, "pending": False}
+    if args.scenario == "attention":
+        mock.HMC_ATTENTION.extend(copy.deepcopy(mock.ATTENTION_KINDS))
+        mock.HMC_ATTENTION.extend(copy.deepcopy([
+            item for item in mock.ATTENTION_ACTIONS if item["update"].get("action") == "hmc"
+        ]))
+        mock.HMC_ATTENTION[0]["ack"] = {"by": "alice", "at": "2026-11-23T10:00:00Z", "reason": "Fixture history"}
+    if args.scenario == "native-views":
+        mock.DEMO_VIEWS.pop("theme", None)
+        mock.DEMO_CONTRACT.pop("sync", None) # These cases read page by page from the server; the offline scenario covers the carried copy.
+        note = mock.DEMO_VIEWS["entities"][0]
+        note["layouts"] = ["custom:demo.board", "future-layout", "list"]
+        note["fields"].append({"key": "futureAudio", "type": "sound"})
+        note["list"]["filters"] = [copy.deepcopy(mock.DEMO_VIEWS["entities"][1]["list"]["filters"][0])]
+        note["actions"] = [a for a in note["actions"] if a["id"] != "delete"]
+        note["actions"] += [
+            {"id": "delete", "label": {"en": "Delete note"}, "method": "DELETE", "path": "api/v1/notes/{id}", "form": []},
+            {"id": "read", "label": {"en": "Mark read"}, "method": "POST", "path": "api/v1/notes/{id}/read", "form": []},
+            {"id": "typed", "label": {"en": "Typed action"}, "method": "POST", "path": "api/v1/typed-form", "form": [
+                {"key": "count", "type": "int", "label": "Count", "default": 2},
+                {"key": "enabled", "type": "bool", "label": "Enabled"},
+                {"key": "category", "type": "enum", "label": "Category", "choices": ["one", "two"], "default": "one"},
+                {"key": "website", "type": "url", "label": "Website", "default": "https://example.invalid/"},
+                {"key": "credential", "type": "secret", "label": "Token"},
+                {"key": "at", "type": "datetime", "label": "When", "default": "2026-10-25T14:05:00Z"}]}]
+        for number, title in [(2, "Second note"), (3, "Third note")]:
+            mock.DEMO_ITEMS[str(number)] = {"label": title, "text": "Invented native content", "owner": "alice", "shared": False, "sha256": hashlib.sha256(title.encode()).hexdigest()}
+        mock.DEMO_SEQ[0] = 3
+        mock.DEMO_PHOTO_ALBUM.update({"1": "a1", "2": "a2", "3": "a1"})
+        mock.DEMO_CONTENT["photo"][0]["image"] = "fixtures/tall.jpg"
+        mock.DEMO_CONTENT["photo"][1]["image"] = "fixtures/wide.svg"
+        image_script = out / "invented-native-image.swift"
+        image_script.write_text('''import Foundation
+import CoreGraphics
+import ImageIO
+let c = CGContext(data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 64, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+c.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.7, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: 16, height: 8))
+let u = URL(fileURLWithPath: CommandLine.arguments[1])
+let d = CGImageDestinationCreateWithURL(u as CFURL, "public.jpeg" as CFString, 1, nil)!
+CGImageDestinationAddImage(d, c.makeImage()!, [kCGImagePropertyOrientation: 6] as CFDictionary)
+precondition(CGImageDestinationFinalize(d))
+''')
+        subprocess.run(["swift", str(image_script), str(out / "invented-tall.jpg")], check=True, capture_output=True)
+    if args.scenario == "gallery":
+        mock.DEMO_CONTRACT.update(app="hmfoto", name="HMFoto")
+        mock.DEMO_VIEWS.pop("theme", None)
+        photo, place = mock.DEMO_VIEWS["entities"][1], mock.DEMO_VIEWS["entities"][3]
+        mock.DEMO_VIEWS["entities"] = [photo, place]
+        photo["title"], photo["layouts"] = {"en": "Photographs"}, ["gallery", "map"]
+        photo["gallery"] = {"tile": "whole", "columns": [2, 1, 3, 4]}
+        photo["list"].update(random=False, histogram=False, filters=[{"key": key} for key in ("favorite", "place", "label")])
+        photo["fields"].extend([{"key": "label", "type": "enum", "choices": ["art", "food"]}, {"key": "geo", "type": "geo", "role": "geo"}])
+        place["layouts"] = ["list"]
+        place.pop("map", None)
+        for row, (title, taken, label) in zip(mock.DEMO_CONTENT["photo"], [
+            ("Art canvas", "2026-10-25", "art"), ("Food cake", "2026-10-24", "food"),
+            ("Food soup", "2026-09-12", "food"), ("Art poster", "2026-09-12", "art"), ("Undated photo", None, None)
+        ]):
+            row.update(caption=title, taken=taken, label=label, image="fixtures/gallery.svg", preview="fixtures/gallery.svg")
+        mock.DEMO_CONTENT["photo"].extend(
+            {"id": f"extra-{i}", "caption": f"Extra photo {i}", "taken": "2026-08-01", "favorite": False,
+             "image": "fixtures/gallery.svg", "preview": "fixtures/gallery.svg"} for i in range(8)
+        )
+    adb_path = pathlib.Path(os.environ.get("ANDROID_HOME", pathlib.Path.home() / "Library/Android/sdk")) / "platform-tools/adb"
+    def adb(*command, check=True, input=None):
+        return subprocess.run([str(adb_path), "-s", args.serial, *command], check=check, capture_output=True, timeout=40, input=input).stdout
+    assert adb("shell", "getprop", "ro.kernel.qemu").strip() == b"1", "selected device is not an emulator"
+    assert adb("shell", "getprop", "ro.build.version.sdk").strip() == b"37", "Android17/API37 is required"
+    original_font = adb("shell", "settings", "get", "system", "font_scale").decode().strip()
+    original_theme = adb("shell", "cmd", "uimode", "night").decode().strip().split()[-1]
+    original_clock = adb("shell", "settings", "get", "system", "time_12_24").decode().strip()
+    requests, issued, cases = [], set(), {}
+    faults = {"refresh500": False, "upload503": False, "upload413": False, "accepted503": False}
+    lock = threading.Lock()
+    if args.scenario == "trip":
+        trip_module = importlib.machinery.SourceFileLoader("trip_fixture", str(ROOT / "scripts/trip-fixture.py")).load_module()
+        trip_fixture = trip_module.configure(mock, ROOT, requests)
+    if args.scenario in ["offline", "storage"]:
+        offline_module = importlib.machinery.SourceFileLoader("offline_fixture", str(ROOT / "scripts/offline-fixture.py")).load_module()
+        offline_fixture = offline_module.configure(mock, ROOT, requests)
+    if args.scenario == "albums":
+        albums_module = importlib.machinery.SourceFileLoader("albums_fixture", str(ROOT / "scripts/albums-fixture.py")).load_module()
+        albums_fixture = albums_module.configure(mock, ROOT, requests)
+    if args.scenario in ["sync-board", "corrections"]:
+        board_fixture = importlib.machinery.SourceFileLoader("board_fixture", str(ROOT / "scripts/board-fixture.py")).load_module().configure(mock, ROOT, requests)
+    if args.scenario in ["news", "follow"]:
+        news_fixture = importlib.machinery.SourceFileLoader("news_fixture", str(ROOT / "scripts/news-fixture.py")).load_module().configure(mock, ROOT, requests)
+    if args.scenario == "follow":
+        importlib.machinery.SourceFileLoader("follow_fixture", str(ROOT / "scripts/follow-fixture.py")).load_module().configure(mock, requests, news_fixture)
+    if args.scenario == "archive":
+        archive_fixture = importlib.machinery.SourceFileLoader("archive_fixture", str(ROOT / "scripts/archive-fixture.py")).load_module().configure(mock, requests)
+    if args.scenario == "cards":
+        cards_fixture = importlib.machinery.SourceFileLoader("cards_fixture", str(ROOT / "scripts/cards-fixture.py")).load_module().configure(mock, requests)
+    if args.scenario == "finance":
+        finance_fixture = importlib.machinery.SourceFileLoader("finance_fixture", str(ROOT / "scripts/finance-fixture.py")).load_module().configure(mock, requests)
+    if args.scenario == "calendar":
+        calendar_fixture = importlib.machinery.SourceFileLoader("calendar_fixture", str(ROOT / "scripts/calendar-fixture.py")).load_module().configure(mock, ROOT, requests)
+    if args.scenario == "widgets":
+        widgets_fixture = importlib.machinery.SourceFileLoader("widgets_fixture", str(ROOT / "scripts/widgets-fixture.py")).load_module().configure(mock, ROOT, requests)
+    class Foreign(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *unused): pass
+        def do_GET(self):
+            with lock: requests.append({"kind": "foreign", "path": self.path, "cookie": bool(self.headers.get("Cookie")), "bearer": bool(self.headers.get("Authorization"))})
+            self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers(); self.wfile.write(b"<h1>Fixture external page</h1>")
+    foreign = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Foreign)
+    outside = "http://127.0.0.1:" + str(foreign.server_port)
+    hmc_pages = {"People":"/_hmc/people", "Apps":"/_hmc/registry",
+                 "Settings":"/_hmc/settings", "System":"/_hmc/system"}
+    parallel_barrier = threading.Barrier(2)
+    large_block = bytes(range(32, 96)) * 1024; large_bytes = len(large_block) * 1024 # 64 MiB of invented text
+    class Handler(mock.H):
+        def gallery_write(self, method):
+            if args.scenario == "gallery" and self.path.startswith("/demo/api/"):
+                requests.append({"kind": "galleryWrite", "method": method, "path": self.path.split("?")[0]})
+        def native_write(self, method, body):
+            if args.scenario != "native-views" or not self.path.startswith("/demo/api/"): return
+            requests.append({"kind": "nativeWrite", "method": method, "path": self.path.split("?")[0],
+                "query": dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query)),
+                "body": {k:v for k,v in body.items() if k in ["label", "text", "title", "shared", "ids", "taken", "count", "enabled", "category", "website", "at"]},
+                "secretMatchesFixture": body.get("credential") == "fiction-only", "cookie": bool(self.headers.get("Cookie"))})
+        def do_PUT(self):
+            self.gallery_write("PUT")
+            if self.path.startswith("/_hmc/api/ingest/uploads/") and "/parts/" in self.path:
+                raw = self.raw_body(); self.rfile = io.BytesIO(raw)
+                who = self.identity()
+                requests.append({"kind": "uploadPart", "path": self.path, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "user": who["sub"] if who else None})
+            return super().do_PUT()
+        def do_PATCH(self):
+            self.gallery_write("PATCH")
+            raw = self.raw_body(); self.rfile = io.BytesIO(raw); body = json.loads(raw or b"{}")
+            if args.scenario == "style" and self.path == "/_hmc/api/account":
+                who = self.identity(); requests.append({"kind": "styleWrite", "body": body})
+                if faults.get("refuseStyle"): return self.send(503, {"error": "Invented refusal"})
+                faults["iconStyle"] = body["style"]
+                return self.send(200, mock.hmc_account(who["sub"]))
+            self.native_write("PATCH", body)
+            if args.scenario == "native-views" and faults.get("refusePatch") and self.path.startswith("/demo/api/v1/notes/"):
+                faults["refusePatch"] = False; return self.send(403, {"error": "Invented edit refusal"})
+            return super().do_PATCH()
+        def do_DELETE(self):
+            self.gallery_write("DELETE")
+            if args.scenario == "native-views" and self.path.startswith("/demo/api/v1/notes/"):
+                self.native_write("DELETE", {})
+                who = self.identity(); item = self.path.rsplit("/",1)[1]
+                if not who: return self.send(401, {"error": "unauthenticated"})
+                if item not in mock.DEMO_ITEMS or mock.DEMO_ITEMS[item]["owner"] != who["sub"]: return self.send(403, {"error": "refused"})
+                del mock.DEMO_ITEMS[item]; return self.send(204)
+            return super().do_DELETE()
+        def parallel_refusal(self, kind):
+            with lock:
+                group = faults.get("parallel")
+                # Do not intercept an automatic Home refresh before the upload worker has
+                # obtained its session lease on the same executor.
+                participate = group is not None and not group[kind] and (kind == "ingest" or group["ingest"])
+                if participate: group[kind] = True
+            if participate:
+                parallel_barrier.wait(timeout=20)
+                self.send(401, {"error": "Invented simultaneous expiry"})
+            return participate
+        def issue(self, user):
+            value, headers = super().issue(user); issued.update([value["access_token"], value["refresh_token"]]); return value, headers
+        def meme_maker(self, path, body=b""):
+            """HMeme's own routes for Make a meme: backgrounds, the saved ones, a linked picture, the finished one."""
+            if not path.startswith("/demo/api/create/"): return False
+            if not self.identity(): self.send(401, {"error": "unauthenticated"}); return True
+            at = path.removeprefix("/demo/api/create/")
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+            requests.append({"kind": "memeMaker", "method": self.command, "at": at, "query": query, "bytes": len(body), "png": b"\x89PNG" in body, "words": b"It works\non my phone" in body})
+            if at == "backgrounds": self.send(200, {"backgrounds": [] if query.get("q") == "nothing" else [{"kind": "colour", "name": "White", "colour": "#ffffff"}, {"kind": "mine", "id": 7, "name": "Invented cat"},
+                {"kind": "photo", "name": "Invented sea", "url": "https://pictures.invalid/sea.png", "thumb": "https://pictures.invalid/small.png", "licence": "CC BY", "creator": "A. Example"}]})
+            elif at == "templates": self.send(200, {"templates": [{"kind": "mine", "id": 7, "name": "Invented cat"}]})
+            elif at == "templates/7/file":
+                self.send_response(200); self.send_header("Content-Type", "image/svg+xml"); self.send_header("Content-Length", str(len(MEME_ART))); self.end_headers(); self.wfile.write(MEME_ART)
+            elif self.command == "POST" and at == "background": self.send(200, {"data_url": "data:image/svg+xml;base64," + base64.b64encode(MEME_ART).decode()})
+            elif self.command == "POST" and at == "": self.send(200, {"id": 99, "duplicate": sum(r.get("kind") == "memeMaker" and r["method"] == "POST" and r["at"] == "" for r in requests) > 1})
+            else: self.send(404, {"error": "unknown"})
+            return True
+
+        def do_POST(self):
+            if self.path.startswith("/demo/api/create/"):
+                self.meme_maker(self.path, self.raw_body()); return
+            self.gallery_write("POST")
+            raw = self.raw_body(); self.rfile = io.BytesIO(raw)
+            multipart = self.headers.get("Content-Type", "").startswith("multipart/")
+            body = {} if multipart else json.loads(raw or b"{}")
+            self.native_write("POST", body)
+            if args.scenario == "recovery-link" and self.path in ["/_hmc/api/receipts/701/recovery", "/_hmc/api/receipts/703/undo"]:
+                who = self.identity()
+                if not who or who["sub"] != "alice": return self.send(404, {"error": "unknown"})
+                if self.path.endswith("/undo"):
+                    recovery_link["undone"] = True
+                    return self.send(200, {"result": "undone"})
+                assert body == {"by": 703}, body
+                recovery_link["attempts"].append(body["by"])
+                requests.append({"kind": "exactRecoveryLink", "original": 701, "by": body["by"]})
+                if len(recovery_link["attempts"]) == 1: return self.send(503, {"error": "invented lost link reply"})
+                state = "lapsed" if recovery_link["undone"] else "resolved" if recovery_link["delivered"] else "waiting"
+                return self.send(200, {"original": 701, "by": 703, "state": state})
+            if args.scenario == "attention" and self.path.startswith("/_hmc/api/") and self.path not in ["/_hmc/api/login", "/_hmc/api/refresh"]:
+                requests.append({"kind": "attentionWrite", "path": self.path, "body": body})
+            if args.scenario == "native-views" and self.path.split("?")[0] == "/demo/api/v1/typed-form":
+                who = self.identity()
+                if not who: return self.send(401, {"error": "unauthenticated"})
+                valid = body.get("enabled") is False and type(body.get("count")) is int and body.get("category") in ["one","two"] and isinstance(body.get("website"),str) and body["website"].startswith("https://") and isinstance(body.get("credential"),str) and datetime.datetime.fromisoformat(body.get("at", "").replace("Z", "+00:00")).tzinfo is not None
+                if not valid: return self.send(400, {"error": "Invalid typed form"})
+                return self.send(*mock.demo_note_new(who["sub"], {"label": "Typed note", "text": "Typed action completed"}))
+            if args.scenario == "native-views" and self.path.endswith("/read"):
+                who = self.identity(); item = self.path.split("/")[-2]
+                if not who or item not in mock.DEMO_ITEMS: return self.send(403, {"error":"refused"})
+                mock.DEMO_ITEMS[item]["text"] = "Read action completed"
+                return self.send(200, mock.demo_note_item(item))
+            if multipart:
+                message = email.parser.BytesParser(policy=email.policy.default).parsebytes(("Content-Type: " + self.headers["Content-Type"] + "\r\nMIME-Version: 1.0\r\n\r\n").encode() + raw)
+                parts = {p.get_param("name", header="content-disposition"): p for p in message.iter_parts()}
+                payload = parts["file"].get_payload(decode=True)
+                who = self.identity()
+                requests.append({"kind": "ingest", "filename": parts["file"].get_filename(), "sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload), "source": parts["source"].get_payload(decode=True).decode(), "user": who["sub"] if who else None, "cookie": bool(self.headers.get("Cookie")), "seed": self.headers.get("X-Fixture-Setup") == "yes"})
+                if args.scenario == "recovery-link" and self.path == "/_hmc/api/ingest" and who:
+                    filename = parts["file"].get_filename()
+                    ids = {"invented-original.png": 701, "invented-other.png": 702, "invented-original (compatible).jpg": 703}
+                    if filename in ids:
+                        id = ids[filename]
+                        source = parts["source"].get_payload(decode=True).decode()
+                        if id == 703:
+                            assert source != recovery_link["receipts"][701]["source"]
+                            assert parts["file"].get_content_type() == "image/jpeg" and payload.startswith(b"\xff\xd8")
+                            assert hashlib.sha256(payload).hexdigest() != recovery_link["receipts"][701]["sha256"]
+                        receipt = {"id": id, "app": "demo", "uri": "hm://demo/photo/recovered" if id == 703 else None,
+                            "result": "pending" if id == 703 else "refused", "at": 1700000000, "source": source, "filename": filename,
+                            "sha256": hashlib.sha256(payload).hexdigest(), "via": "upload", "detail": None if id == 703 else "Invented format refusal"}
+                        recovery_link["receipts"][id] = receipt
+                        return self.send(200, {"receipts": [receipt]})
+                if args.scenario == "device-delete" and self.path == "/_hmc/api/ingest" and who:
+                    filename = parts["file"].get_filename()
+                    assert filename in ["invented-501.png", "invented-502.png"], filename
+                    source = parts["source"].get_payload(decode=True).decode()
+                    assert source.startswith("android-media:content://media/"), source
+                    return self.send(200, {"receipts": [{"id": int(filename[9:12]), "app": "hmfoto",
+                        "uri": "hm://hmfoto/photograph/" + filename.removesuffix(".png"), "at": 1700000000,
+                        "sha256": hashlib.sha256(payload).hexdigest(), "result": "delivered", "filename": filename, "source": source}]})
+                if args.scenario == "recovery":
+                    filename = parts["file"].get_filename()
+                    if filename in ["invented-red.png", "invented-missing.png"]:
+                        return self.send(415, {"error": "Invented unsupported image"})
+                    if filename == "invented-red (compatible).jpg":
+                        assert parts["file"].get_content_type() == "image/jpeg"
+                        assert payload.startswith(b"\xff\xd8") and payload.endswith(b"\xff\xd9")
+                        receipt = {"id": 700, "app": "demo", "uri": "hm://demo/photo/recovered", "at": 1700000000,
+                                   "sha256": hashlib.sha256(payload).hexdigest(), "result": "pending", "filename": filename,
+                                   "source": parts["source"].get_payload(decode=True).decode()}
+                        recovery_fixture["receipt"] = receipt
+                        return self.send(200, {"receipts": [receipt]})
+                if self.parallel_refusal("ingest"): return
+                if faults["upload413"]:
+                    faults["upload413"] = False
+                    return self.send(413, {"error": "Invented file limit"})
+                if faults["upload503"]:
+                    faults["upload503"] = False
+                    return self.send(503, {"error": "Invented outage"})
+            with lock: requests.append({"kind": "post", "path": self.path, "cookie": bool(self.headers.get("Cookie")), "refreshBody": bool(body.get("refresh_token"))})
+            if self.path == "/_hmc/api/ingest/claim":
+                who = self.identity()
+                requests.append({"kind": "claim", "user": who["sub"] if who else None, "items": body.get("items", [])})
+            if self.path == "/_hmc/api/refresh" and faults.get("denyNative"):
+                return self.send(401, {"error":"Invented native session refusal"})
+            if self.path == "/_hmc/api/refresh" and faults["refresh500"]:
+                return self.send(503, {"error": "Invented transient outage"})
+            return super().do_POST()
+        def send(self, status, value=b"", *send_args, **kwargs):
+            path = self.path.split("?")[0]
+            if args.scenario == "recovery-link" and path == "/_hmc/api/apps" and status == 200:
+                value = dict(value, contract="2.30")
+            if args.scenario == "receipts" and path == "/_hmc/api/apps" and status == 200:
+                value = copy.deepcopy(value)
+                value["contract"] = "2.30"
+                value["apps"] = [{"app": "hmfoto", "name": "HMFoto", "base_path": "/hmfoto"}]
+            if args.scenario == "device-delete" and path == "/_hmc/api/apps" and status == 200:
+                value = copy.deepcopy(value)
+                value["apps"] = [{"app": "hmfoto", "name": "HMFoto", "base_path": "/hmfoto"}]
+            if args.scenario == "scan" and path == "/_hmc/api/apps" and status == 200:
+                value = copy.deepcopy(value)
+                demo = dict(value["apps"][0], name="HMArchive")
+                first = dict(demo, app="hmfin", name="HMFin", base_path="/hmfin")
+                first.pop("scan", None); demo.pop("scan", None)
+                if scan_fixture["enabled"]:
+                    first["scan"] = {"label":"Scan a bill", "hint":"invoice"}
+                    demo["scan"] = {"label":"Scan a note", "hint":"note"}
+                value["apps"] = [first, demo, {"app":"hmfoto", "name":"HMFoto", "base_path":"/hmfoto"}]
+                if scan_fixture["parts"]: value["upload"]["parts_above"] = 1
+            if args.scenario == "scan" and status == 200 and isinstance(value, dict) and "receipts" in value and scan_fixture["pending"]:
+                value = copy.deepcopy(value)
+                for receipt in value.get("receipts", []):
+                    if receipt["result"] == "delivered": receipt["result"] = "pending"
+            if args.scenario == "scan" and (path in ["/_hmc/api/ingest", "/_hmc/api/ingest/uploads"] or path.endswith("/complete")):
+                if isinstance(value, dict) and "receipts" in value:
+                    requests.append({"kind":"scanDelivery", "route":path, "receipts":copy.deepcopy(value["receipts"])})
+            if args.scenario == "style" and status == 200 and isinstance(value, dict):
+                drawn = faults.get("iconStyle", "sketchy")
+                if path == "/_hmc/api/account": value = {**value, "style": drawn}
+                if path == "/_hmc/api/apps": value = {**value, "apps": [{**row, "icon": "/_hmc/static/icon-" + drawn + ".svg"} for row in value["apps"]]}
+            if path == "/_hmc/api/account" and faults.get("language") and isinstance(value, dict): value = {**value, "language": faults["language"]}
+            if args.scenario == "native-views" and isinstance(value, dict):
+                value = copy.deepcopy(value)
+                if path == "/demo/api/v1/views":
+                    if faults.get("customOnly"): value["entities"][0]["layouts"] = ["custom:demo.board"]
+                    if faults.get("theme"): value["theme"] = {"scheme": faults["theme"], "accent": "#3366cc"}
+                if path == "/demo/api/v1/albums" and faults.get("singleChoice"): value["items"] = value["items"][:1]
+                if path.startswith("/demo/api/v1/notes"):
+                    if faults.get("largeFile") and "id" in value:
+                        value["files"] = [{"path": "api/v1/files/large.txt", "mime": "text/plain", "name": "large.txt", "bytes": large_bytes}]
+                    for row in value.get("items", [value] if "id" in value else []):
+                        row["futureAudio"] = "Invented unsupported audio"
+                        if faults.get("badContent"): row["label"] = 42
+                if self.command == "POST" and status == 201 and path in ["/demo/api/v1/notes", "/demo/api/v1/typed-form"]:
+                    choice = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query)).get("album", "a1")
+                    mock.DEMO_PHOTO_ALBUM[value["id"]] = choice
+            if args.scenario == "attention" and self.command == "GET" and self.path == "/_hmc/api/attention" and status == 200:
+                requests.append({"kind":"attentionSnapshot", "keys":[item["key"] for item in value["items"]]})
+            if args.scenario == "uploads" and self.command == "POST" and path == "/_hmc/api/ingest" and status == 200 and faults.get("pendingDelivery"):
+                value = copy.deepcopy(value)
+                for receipt in value["receipts"]:
+                    if receipt["filename"] == "late-refusal.txt":
+                        receipt["result"] = "pending"
+                        mock.HMC_RECEIPTS[receipt["id"] - 1]["result"] = "pending"
+                        faults["lateReceipt"] = receipt["id"]
+            if self.path == "/_hmc/api/ingest" and status == 200 and faults["accepted503"]:
+                faults["accepted503"] = False
+                return super().send(503, {"error": "Invented lost delivery response"})
+            return super().send(status, value, *send_args, **kwargs)
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if self.meme_maker(path): return
+            if args.scenario == "recovery-link" and path in ["/_hmc/api/receipts", "/_hmc/api/attention"]:
+                if not self.identity(): return self.send(401, {"error": "unauthenticated"})
+                if path.endswith("/attention"):
+                    ids = [id for id in (701, 702) if id in recovery_link["receipts"] and
+                           (id != 701 or not recovery_link["delivered"] or not recovery_link["attempts"] or recovery_link["undone"])]
+                    return self.send(200, {"items": [{"key": f"upload:{id}", "severity": "yellow",
+                        "subject": recovery_link["receipts"][id]["filename"], "status": "Not delivered"} for id in ids]})
+                copy = recovery_link["receipts"].get(703)
+                if copy and (recovery_link["delivered"] or recovery_link["undone"]):
+                    copy["result"] = "undone" if recovery_link["undone"] else "delivered"
+                return self.send(200, {"receipts": sorted(recovery_link["receipts"].values(), key=lambda item: -item["id"]), "next": None})
+            if args.scenario == "receipts" and path in ["/_hmc/api/receipts", "/_hmc/api/resolve", "/hmfoto/photos/101", "/hmfoto/photos/102"]:
+                if not self.identity():
+                    return self.send(401, {"error": "unauthenticated"})
+                query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+                if path == "/_hmc/api/receipts":
+                    requests.append({"kind": "receiptHistory", "query": query})
+                    def receipt(id, filename, result, uri=None, detail=None):
+                        return {"id": id, "filename": filename, "app": "hmfoto", "via": "upload", "result": result,
+                                "uri": uri, "detail": detail, "at": 1700000000}
+                    if query.get("q") == "*.HEIC" and query.get("result") == "failed,refused":
+                        return self.send(200, {"receipts": [receipt(9, "historic.HEIC", "refused", detail="Invented HEIC refusal")], "next": None})
+                    if query.get("before") == "30":
+                        return self.send(200, {"receipts": [receipt(10, "older.png", "pending")], "next": None})
+                    return self.send(200, {"receipts": [receipt(31, "delivered.png", "delivered", "hm://hmfoto/photograph/101"),
+                        receipt(30, "duplicate.png", "duplicate", "hm://hmfoto/photograph/102")], "next": 30})
+                if path == "/_hmc/api/resolve":
+                    uri = query.get("uri")
+                    requests.append({"kind": "receiptResolve", "uri": uri})
+                    if uri not in ["hm://hmfoto/photograph/101", "hm://hmfoto/photograph/102"]:
+                        return self.send(404, {"error": "unknown"})
+                    return self.send(200, {"uri": uri, "app": "hmfoto", "kind": "photograph",
+                                          "url": "/hmfoto/photos/" + uri.rsplit("/", 1)[1]})
+                requests.append({"kind": "receiptOpened", "path": path, "cookie": "hm_access" in self.cookies()})
+                return self.send(200, "<h1>" + ("Exact delivered photo" if path.endswith("101") else "Exact duplicate photo") + "</h1>", "text/html")
+            if args.scenario == "device-delete" and path == "/hmfoto/api/memes/device-delete-requests":
+                who = self.identity()
+                if not who or who["sub"] != "alice":
+                    return self.send(404, {"error": "unknown"})
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                after = int(query["after"][0])
+                events = [row for row in device_delete_requests if row["id"] > after]
+                requests.append({"kind": "deviceDeleteFeed", "after": after, "returned": [row["id"] for row in events]})
+                return self.send(200, {"requests": events, "next": events[-1]["id"] if events else after})
+            if args.scenario == "recovery" and path == "/_hmc/api/receipts" and recovery_fixture["receipt"]:
+                if not self.identity():
+                    return self.send(401, {"error": "unauthenticated"})
+                receipt = dict(recovery_fixture["receipt"])
+                if recovery_fixture["delivered"]:
+                    receipt["result"] = "delivered"
+                return self.send(200, {"receipts": [receipt], "next": None})
+            if args.scenario == "scan" and path == "/_hmc/api/receipts":
+                requests.append({"kind": "scanReceiptRead", "query": dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))})
+            if args.scenario == "scan" and path == "/_hmc/api/ingest/sources":
+                requests.append({"kind": "scanSourceRead"})
+            if args.scenario == "style" and path.startswith("/_hmc/static/icon-"):
+                ink = "#d02020" if "brushy" in path else "#2030d0"
+                return self.send(200, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="' + ink + '"/></svg>', "image/svg+xml")
+            if args.scenario == "catalogue" and path == "/_hmc/registry/catalogue":
+                user = self.identity()
+                if not user or not mock.hmc_is_admin(user["sub"]):
+                    return self.send(404, {"error": "unknown"})
+                requests.append({"kind": "catalogueWeb", "path": path, "accessCookie": "hm_access" in self.cookies(),
+                                 "refreshCookie": "hm_refresh" in self.cookies()})
+                return self.send(200, "<h1>Invented App Store</h1>", "text/html")
+            if args.scenario == "launcher" and path in ("/_hmc/account", "/_hmc/routing/activity"):
+                if not self.identity(): return self.send(404, {"error":"not found"})
+                requests.append({"kind":"personPage", "path":path})
+                return self.send(200, "<h1>Invented " + path.rsplit("/", 1)[1] + " page</h1>", "text/html")
+            if args.scenario == "launcher" and path in hmc_pages.values():
+                user = self.identity()
+                if not user or not mock.hmc_is_admin(user["sub"]):
+                    return self.send(404, {"error":"not found"})
+                requests.append({"kind":"settingsPage", "path":path, "accessCookie":"hm_access" in self.cookies(),
+                                 "refreshCookie":"hm_refresh" in self.cookies()})
+                title = next(name for name, route in hmc_pages.items() if route == path)
+                return self.send(200, """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html[data-theme=light] {background:rgb(255,255,255);color:#191919}
+html[data-theme=dark] {background:rgb(20,20,20);color:#e8e8e8}
+</style>
+<h1>""" + title + """ settings fixture</h1><p id="appearance"></p>
+<script>
+const root = document.documentElement;
+function showTheme() {
+    const color = getComputedStyle(root).backgroundColor;
+    document.querySelector('#appearance').textContent =
+        'Rendered theme: ' + root.dataset.theme + ' ' + color;
+}
+root.dataset.theme = 'auto';
+new MutationObserver(showTheme).observe(root, {attributes:true,attributeFilter:['data-theme']});
+showTheme();
+</script>""", "text/html")
+            if args.scenario == "attention":
+                if path == "/_hmc/api/attention":
+                    requests.append({"kind": "attentionRead", "failed": faults.get("attentionUnavailable", False)})
+                    if faults.get("attentionUnavailable"):
+                        time.sleep(1)
+                        return self.send(503, {"error": "Invented HMC outage"})
+                if path in ["/_hmc/routing", "/_hmc/audit"]:
+                    if not self.identity(): return self.send(401, {"error": "unauthenticated"})
+                    requests.append({"kind":"attentionPage", "path":self.path})
+                    return self.send(200, "<h1>Invented Attention page</h1>", "text/html")
+            if args.scenario == "native-views" and path.startswith("/demo/api/") and faults.get("denyNative"):
+                return self.send(401, {"error":"Invented native access refusal"})
+            if args.scenario == "gallery" and path.startswith("/demo/"):
+                if path.startswith("/demo/api/"):
+                    requests.append({"kind": "galleryRead", "path": path, "query": dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))})
+                if path == "/demo/api/v1/photos" and faults.get("galleryStress"):
+                    if not self.identity(): return self.send(401, {"error": "unauthenticated"})
+                    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+                    after = int(query.get("after", 0))
+                    def invented(i, name=None):
+                        return {"id": str(i), "caption": name or f"Archive {i}", "taken": "2026-01-01",
+                                "image": f"fixtures/archive-{i}.svg", "preview": f"fixtures/archive-{i}.svg"}
+                    if query.get("q") == "slow":
+                        faults["slowSearch"].wait(15)
+                        return self.send(200, {"items": [invented(1, "Obsolete result")], "next": None})
+                    if query.get("q") == "latest":
+                        return self.send(200, {"items": [invented(2, "Latest result")], "next": None})
+                    if faults.get("galleryBulk"): # Ten thousand rows after one short page, dates changing every 40.
+                        rows = range(after + 1, (50 if after == 0 else 10000) + 1)
+                        items = [dict(invented(i), taken=(datetime.date(2026, 1, 1) - datetime.timedelta(days=i // 40)).isoformat()) for i in rows]
+                        return self.send(200, {"items": items, "next": "50" if after == 0 else None})
+                    stop = min(after + 50, 20000)
+                    if after == 150 and faults.pop("galleryLateFault", False):
+                        return self.send(503, {"error": "Invented late page unavailable"})
+                    cursor = str(after) if after == 50 and faults.get("galleryCycle") else str(stop) if stop < 20000 else None
+                    if after == 50 and faults.pop("galleryPageFault", False):
+                        return self.send(503, {"error": "Invented page unavailable"})
+                    return self.send(200, {"items": [invented(i) for i in range(after+1, stop+1)], "next": cursor})
+                detail = re.fullmatch(r"/demo/api/v1/photos/(\d+)", path)
+                if detail and faults.get("galleryStress"):
+                    if not self.identity(): return self.send(401, {"error": "unauthenticated"})
+                    number = detail.group(1)
+                    return self.send(200, {"id": number, "caption": "Archive " + number, "taken": "2026-01-01",
+                                           "image": f"fixtures/archive-{number}.svg", "preview": f"fixtures/archive-{number}.svg"})
+                if re.fullmatch(r"/demo/fixtures/archive-\d+\.svg", path):
+                    requests.append({"kind": "archiveImageStart", "path": path})
+                    faults["releaseImages"].wait(45)
+                    requests.append({"kind": "archiveImageFinish", "path": path})
+                    return self.send(200, '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="#3c7760"/></svg>', "image/svg+xml")
+                if path == "/demo/fixtures/gallery.svg":
+                    if not self.identity(): return self.send(401, {"error": "unauthenticated"})
+                    return self.send(200, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 128"><rect width="192" height="128" fill="#cfdbd7"/><path d="M0 110l48-60 27 34 54-55 63 80v19H0z" fill="#36695d"/><circle cx="45" cy="35" r="14" fill="#dc9639"/></svg>', "image/svg+xml")
+            if args.scenario == "native-views" and path.startswith("/demo/"):
+                if path == "/demo/api/v1/files/large.txt":
+                    if not self.identity(): return self.send(401, {"error": "unauthenticated"})
+                    mode = faults.get("largeFile"); requests.append({"kind": "largeFile", "mode": mode})
+                    self.send_response(200); self.send_header("Content-Type", "text/plain"); self.send_header("Content-Length", str(large_bytes)); self.end_headers()
+                    with contextlib.suppress(OSError):
+                        for at in range(0, large_bytes, len(large_block)):
+                            if at == large_bytes // 2:
+                                self.wfile.flush()
+                                if mode == "short": self.close_connection = True; return
+                                if mode == "hold": faults["largeRelease"].wait(60)
+                            self.wfile.write(large_block)
+                    return
+                query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+                if path.startswith("/demo/api/"): requests.append({"kind":"nativeRead","path":path,"query":query,"cookie":bool(self.headers.get("Cookie"))})
+                if path == "/demo/api/v1/notes": self.path = path + "?" + urllib.parse.urlencode(dict(query, limit="1"))
+                if path in ["/demo/icon.svg", "/demo/fixtures/tall.jpg", "/demo/fixtures/wide.svg"]:
+                    requests.append({"kind":"nativeMedia","path":path,"authenticated":bool(self.identity()),"cookie":bool(self.headers.get("Cookie"))})
+                    if path.endswith("tall.jpg"): return self.send(200, (out / "invented-tall.jpg").read_bytes(), "image/jpeg")
+                    if path.endswith("wide.svg"): return self.send(200, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 48"><rect width="96" height="48" fill="#446688"/></svg>', "image/svg+xml")
+            if args.scenario == "uploads" and path in ["/_hmc/api/ingest/sources", "/_hmc/api/receipts"]:
+                who = self.identity(); query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+                requests.append({"kind": "index", "route": path.removeprefix("/_hmc/api/"), "query": query, "user": who["sub"] if who else None})
+                self.path = path + "?" + urllib.parse.urlencode(dict(query, limit="1"))
+            if args.scenario == "launcher" and path in ("/_hmc/api/me", "/_hmc/api/apps", "/_hmc/api/attention", "/_hmc/api/badges"):
+                requests.append({"kind":"homeRead", "path":path})
+                hold = faults.get("holdApps") if path.endswith("/apps") else None
+                if hold is not None: hold.wait(20)
+            if path == "/_hmc/api/apps" and self.parallel_refusal("apps"): return
+            if path.startswith("/demo/") and path in ["/demo/", "/demo/two", "/demo/redirect", "/demo/download", "/demo/palette"]:
+                who = self.identity()
+                with lock: requests.append({"kind": "web", "path": path, "accessCookie": "hm_access" in self.cookies(), "refreshCookie": "hm_refresh" in self.cookies(),
+                    "authenticated": bool(who), "nativeUA": "HMobile/" + (ROOT / "VERSION").read_text().strip() in self.headers.get("User-Agent", "")})
+                if not who: return self.send(401, {"error": "unauthenticated"})
+                if path == "/demo/download": return self.send(200, b"Invented launcher download\n", "text/plain", [("Content-Disposition", 'attachment; filename="fixture.txt"')])
+                if path == "/demo/palette": return self.send(200, """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+<h1>Mounted palette fixture</h1><p id="appearance"></p>
+<button onclick="document.documentElement.dataset.theme='tron'">Enable Tron</button>
+<button onclick="document.documentElement.dataset.theme='auto'">Use Auto</button>
+<script>
+const root = document.documentElement;
+function show() { document.getElementById('appearance').textContent = 'Mounted palette: ' + root.dataset.theme; }
+new MutationObserver(show).observe(root,{attributes:true,attributeFilter:['data-theme']}); show();
+</script>""", "text/html")
+                if path == "/demo/two": return self.send(200, '<h1>Fixture page two</h1><a href="/demo/">Page one</a>', "text/html")
+                if path == "/demo/redirect": return self.send(200, f'<h1>Fixture redirect</h1><script>setTimeout(()=>location.href="{outside}/external",500)</script>', "text/html")
+                return self.send(200, f'''<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{{font:20px sans-serif}}button,a{{display:block;margin:12px 0;padding:10px}}</style>
+<h1>Fixture page one</h1><a href="/demo/two">Page two</a>
+<button onclick="document.getElementById('answer').textContent=confirm('Fixture confirm')?'Confirmed':'Cancelled'">Ask confirmation</button>
+<button onclick="document.getElementById('answer').textContent='Prompt '+prompt('Fixture prompt','draft')">Ask prompt</button><div id="answer"></div>
+<button onclick="window.open('/demo/two','_blank')">New window</button><a href="/demo/redirect">External redirect</a><a href="/demo/download">Download fixture</a>
+<a href="/demo/palette">Palette settings</a><img src="{outside}/probe"><script>
+let old=localStorage.getItem('fixture:user');let owner={json.dumps(who['sub'])};let storage=document.createElement('p');storage.textContent=old&&old!==owner?'Storage leaked':'Storage scoped';document.body.append(storage);localStorage.setItem('fixture:user',owner);
+let s=document.createElement('p');s.textContent=document.cookie.includes('hm_access')?'Cookie exposed':'Cookie hidden';document.body.append(s);
+fetch('/_hmc/api/refresh',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}}).then(r=>{{let e=document.createElement('p');e.textContent=r.status===403?'Refresh blocked':'Refresh escaped';document.body.append(e)}});
+</script>''', "text/html")
+            return super().do_GET()
+    class FixtureServer(mock.http.server.ThreadingHTTPServer):
+        def handle_error(self, request, address):
+            requests.append({"kind": "fixtureError", "error": sys.exc_info()[0].__name__, "frames": [{"file":pathlib.Path(t.filename).name,"line":t.lineno,"method":t.name} for t in traceback.extract_tb(sys.exc_info()[2])][-5:]})
+    server = FixtureServer(("127.0.0.1", 0), Handler)
+    origin = "http://127.0.0.1:" + str(server.server_port)
+    server.aud = origin; server.direct_host = origin.split("://")[1]; server.test_control = args.scenario == "scan"
+    for item in [server, foreign]: threading.Thread(target=item.serve_forever, daemon=True).start()
+    for item in [server, foreign]: adb("reverse", "tcp:" + str(item.server_port), "tcp:" + str(item.server_port))
+    def tree(gesture=""):
+        request = uuid.uuid4().hex
+        adb("shell", "run-as", PROBE, "sh", "-c", "'echo " + request + gesture + " > cache/request'")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            raw = adb("shell", "run-as", PROBE, "cat", "cache/" + request + ".xml", check=False)
+            if raw.startswith(b"<?xml"):
+                adb("shell", "run-as", PROBE, "rm", "cache/" + request + ".xml")
+                return ET.fromstring(raw)
+            time.sleep(.1)
+        raise AssertionError("Persistent Android hierarchy probe did not respond")
+    def rectangle(n): return list(map(int, re.findall(r"-?\d+", n.get("bounds"))))
+    def find(label, timeout=25, attribute=None, predicate=lambda node: True):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            (out / "stage.json").write_text(json.dumps({"waitingFor": label}))
+            root = tree()
+            for node in root.iter("node"):
+                matches = (node.get(attribute) == label if attribute
+                    else label.casefold() in [node.get("text", "").casefold(), node.get("content-desc", "").casefold()])
+                if matches and predicate(node): return node
+            time.sleep(.3)
+        raise AssertionError("UI element unavailable: " + label)
+    def tap(label, stable=True, **filters):
+        # An open app keeps its header for the app; signing out is on Home.
+        if label == "Sign out" and not any(n.get("text") == label for n in tree().iter("node")):
+            if not any(n.get("content-desc") == "Account menu" for n in tree().iter("node")): tap("HMC home")
+            tap("Account menu")
+        # Under the shared bars what keeps an app fresh is in the account menu.
+        if label in ["Reload", "Sync now"]:
+            shown = {n.get("text") or n.get("content-desc") for n in tree().iter("node")}
+            if label not in shown and "Account menu" in shown: tap("Account menu")
+        node = find(label, **filters)
+        if stable:
+            previous, since = node.get("bounds"), time.monotonic()
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                time.sleep(.15); node = find(label, timeout=3, **filters)
+                if node.get("bounds") != previous: previous, since = node.get("bounds"), time.monotonic()
+                if time.monotonic() - since >= .5: break
+            else: raise AssertionError("Control geometry did not settle: " + label)
+        values = list(map(int, re.findall(r"\d+", node.attrib["bounds"]))); x, y = (values[0]+values[2])//2, (values[1]+values[3])//2
+        adb("shell", "input", "tap", str(x), str(y))
+    def scroll_to(label, **filters):
+        height = int(re.search(r"\d+x(\d+)", adb("shell", "wm", "size").decode()).group(1))
+        direction = 1
+        for _ in range(24):
+            root = tree()
+            candidates = [n for n in root.iter("node") if n.get("scrollable") == "true" and n.get("visible") == "true"
+                and (n.get("forward") == "true" or n.get("backward") == "true")]
+            scroll = max(candidates, key=lambda n: (rectangle(n)[2]-rectangle(n)[0])*(rectangle(n)[3]-rectangle(n)[1])) if candidates else None
+            viewport = rectangle(scroll) if scroll is not None else [0,180,1080,height-80]
+            # Content runs under the floating bars, where a tap would meet a bar.
+            floating = {n.get("content-desc"): rectangle(n) for n in root.iter("node") if n.get("content-desc") in ["Sections", "HMC home"]}
+            if len(floating) == 2:
+                strips = [rectangle(n)[3] for n in root.iter("node") if n.get("scrollable") == "true" and rectangle(n)[1] < 700 and rectangle(n)[3] - rectangle(n)[1] < 260]
+                viewport = [viewport[0], max([viewport[1], floating["HMC home"][3] + 24] + strips), viewport[2], min(viewport[3], floating["Sections"][1])]
+            try:
+                node = find(label, timeout=1, **filters); bounds = rectangle(node)
+                if (bounds[3] <= min(height-100, viewport[3]-12) and bounds[1] >= max(200, viewport[1]+12)) or (bounds[1] <= viewport[1]+12 and bounds[3] >= viewport[3]-12): return node
+                direction = -1 if bounds[1] < viewport[1]+12 else 1
+            except AssertionError:
+                if scroll is not None and scroll.get("forward" if direction == 1 else "backward") == "false": direction *= -1
+            low, high = min(height-120,viewport[3]-24), max(viewport[1]+24,200)
+            start, end = (low, max(high,low-(low-high)*.3)) if direction == 1 else (high,min(low,high+(low-high)*.3))
+            adb("shell", "input", "swipe", str((viewport[0]+viewport[2])//2), str(int(start)), str((viewport[0]+viewport[2])//2), str(int(end)), "650")
+        raise AssertionError("Cannot scroll to " + label)
+    def demo_web():
+        find("Refresh apps")
+        tap("HMdemo"); find("App menu"); tap("App menu"); tap("Open on the web"); find("Fixture page one")
+    def write(label, value, **filters):
+        # Focus and IME startup are asynchronous; never accept truncated synthetic input.
+        for attempt in range(2):
+            tap(label, **filters)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                node = find(label, **filters)
+                if node.get("focused") == "true": break
+                # Compose puts a field's name on a node of its own inside the field.
+                inner = rectangle(node)
+                field = next((n for n in tree().iter("node") if n.get("class") == "android.widget.EditText" and n.get("focused") == "true"
+                    and rectangle(n)[1] <= inner[1] and rectangle(n)[3] >= inner[3]), None)
+                if field is not None: node = field; break
+                time.sleep(.1)
+            else: raise AssertionError("Input did not receive focus: " + label)
+            time.sleep(.25)
+            count = max(10, len(node.get("text", "")) + 4)
+            adb("shell", "input", "keyevent", "123", *("67" for _ in range(count)))
+            time.sleep(.15)
+            adb("shell", "input", "text", value.replace(" ", "%s"))
+            # A prompt may have been found by its old value, which typing replaces.
+            editors = [n for n in tree().iter("node") if n.get("class") == "android.widget.EditText" and n.get("focused") == "true"]
+            if len(editors) != 1: raise AssertionError("Expected one focused synthetic editor")
+            entered = editors[0]
+            actual = entered.get("text", "")
+            if actual == value or entered.get("password") == "true" and len(actual) == len(value): return
+        raise AssertionError("Synthetic input was not entered completely: " + label)
+    def type_text(text):
+        # The bars' search field: it has the focus as soon as it opens.
+        def editor(): return next((n for n in tree().iter("node") if n.get("class") == "android.widget.EditText" and n.get("focused") == "true"), None)
+        deadline = time.monotonic() + 8
+        while editor() is None and time.monotonic() < deadline: time.sleep(.1)
+        assert editor() is not None, "The search field has no focus"
+        adb("shell", "input", "text", text.replace(" ", "%s")); time.sleep(.3)
+        assert editor().get("text", "") == text, editor().get("text")
+        adb("shell", "input", "keyevent", "66")
+    def launch(): adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity", "--es", "fixtureOrigin", origin)
+    def passed(name):
+        cases[name] = "passed"
+        (out / "progress.json").write_text(json.dumps(cases, indent=2))
+    media_uris = []
+    result = 0
+    probe_log = (out / "probe.log").open("w")
+    probe_process = None
+    try:
+        adb("uninstall", PROBE, check=False)
+        adb("install", str(probe_apk))
+        # An interrupted run leaves its invented pictures, and a reinstalled probe no longer knows them.
+        adb("shell", "content delete --uri content://media/external_primary/images/media --where \"relative_path='Pictures/HMdroid-fixture/'\"")
+        probe_process = subprocess.Popen([str(adb_path), "-s", args.serial, "shell", "am", "instrument", "-w", PROBE + "/.HierarchyProbe"], stdout=probe_log, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 15
+        while adb("shell", "run-as", PROBE, "cat", "cache/ready", check=False).strip() != b"ready":
+            if time.monotonic() >= deadline: raise AssertionError("Persistent Android hierarchy probe did not start")
+            time.sleep(.1)
+        adb("uninstall", PACKAGE, check=False); adb("install", str(apk)); adb("shell", "input", "keyevent", "KEYCODE_WAKEUP"); adb("shell", "wm", "dismiss-keyguard")
+        if args.scenario == "trip":
+            scenario = importlib.machinery.SourceFileLoader("trip_scenario", str(ROOT / "scripts/trip-scenario.py")).load_module()
+            scenario.run(locals())
+        elif args.scenario == "offline":
+            scenario = importlib.machinery.SourceFileLoader("offline_scenario", str(ROOT / "scripts/offline-scenario.py")).load_module()
+            server = scenario.run(locals())
+        elif args.scenario == "storage":
+            server = importlib.machinery.SourceFileLoader("storage_scenario", str(ROOT / "scripts/storage-scenario.py")).load_module().run(locals())
+        elif args.scenario == "scan":
+            scenario = importlib.machinery.SourceFileLoader("scan_scenario", str(ROOT / "scripts/scan-scenario.py")).load_module()
+            scenario.run(locals())
+        elif args.scenario == "albums":
+            scenario = importlib.machinery.SourceFileLoader("albums_scenario", str(ROOT / "scripts/albums-scenario.py")).load_module()
+            scenario.run(locals())
+        elif args.scenario == "corrections":
+            importlib.machinery.SourceFileLoader("corrections_scenario", str(ROOT / "scripts/corrections-scenario.py")).load_module().run(locals())
+        elif args.scenario == "news":
+            importlib.machinery.SourceFileLoader("news_scenario", str(ROOT / "scripts/news-scenario.py")).load_module().run(locals())
+        elif args.scenario == "follow":
+            importlib.machinery.SourceFileLoader("follow_scenario", str(ROOT / "scripts/follow-scenario.py")).load_module().run(locals())
+        elif args.scenario == "archive":
+            importlib.machinery.SourceFileLoader("archive_scenario", str(ROOT / "scripts/archive-scenario.py")).load_module().run(locals())
+        elif args.scenario == "cards":
+            importlib.machinery.SourceFileLoader("cards_scenario", str(ROOT / "scripts/cards-scenario.py")).load_module().run(locals())
+        elif args.scenario == "finance":
+            importlib.machinery.SourceFileLoader("finance_scenario", str(ROOT / "scripts/finance-scenario.py")).load_module().run(locals())
+        elif args.scenario == "calendar":
+            importlib.machinery.SourceFileLoader("calendar_scenario", str(ROOT / "scripts/calendar-scenario.py")).load_module().run(locals())
+        elif args.scenario == "widgets":
+            importlib.machinery.SourceFileLoader("widgets_scenario", str(ROOT / "scripts/widgets-scenario.py")).load_module().run(locals())
+        elif args.scenario == "sync-board":
+            importlib.machinery.SourceFileLoader("board_scenario", str(ROOT / "scripts/board-scenario.py")).load_module().run(locals())
+        elif args.scenario == "uploads":
+            def sign_in(user="alice"):
+                launch(); find("Username"); write("Username", user); write("Passphrase", user + "-pass")
+                adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Uploads off")
+            def top():
+                for _ in range(7): adb("shell", "input", "swipe", "550", "550", "550", "1800", "120")
+            def share(name, clip_only=False):
+                adb("shell", "am", "start", "-W", "-n", PROBE + "/.ShareFixture", "-d", "content://" + PROBE + ".fixtures/" + name, "--ez", "clipOnly", str(clip_only).lower())
+                find("Send reviewed files")
+            def fixture_file(name, data):
+                (out / name).write_bytes(data)
+                adb("shell", "content", "write", "--uri", "content://" + PROBE + ".fixtures/" + name, input=data)
+            def native_uploads(): return [r for r in requests if r.get("kind") == "ingest" and not r.get("seed")]
+            def wait_for(predicate, seconds=90):
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline:
+                    if predicate(): return
+                    time.sleep(.3)
+                raise AssertionError("Upload fixture condition timed out")
+            def ledger():
+                import sqlite3
+                path = out / "ledger.db"
+                path.write_bytes(adb("shell", "run-as", PACKAGE, "cat", "no_backup/uploads/queue.db"))
+                try:
+                    with sqlite3.connect(path) as db: return db.execute("SELECT owner,name,state,sha,bytes,source FROM queue").fetchall()
+                except sqlite3.DatabaseError: return []
+            sign_in(); time.sleep(1)
+            assert not native_uploads()
+            assert any(r.get("kind") == "index" and r["route"] == "ingest/sources" and r["user"] == "alice" for r in requests)
+            info = adb("shell", "dumpsys", "package", PACKAGE).decode()
+            assert "android.permission.READ_MEDIA_IMAGES: granted=true" not in info
+            assert "android.permission.ACCESS_MEDIA_LOCATION: granted=true" not in info
+            passed("default-off-sign-in-reads-index-without-media-access")
+            tap("Uploads off"); find("Enable media sync")
+            tap("Choose files"); time.sleep(1); adb("shell", "input", "keyevent", "4"); find("Enable media sync")
+            assert not native_uploads(); passed("picker-cancel-does-not-upload")
+            fixture_file("review.txt", b"Invented share review\n")
+            share("review.txt", clip_only=True); assert not native_uploads(); tap("Cancel sharing"); find("Home")
+            assert not native_uploads(); passed("real-share-review-and-cancel-without-upload")
+            fixture_file("sent.txt", b"Invented shared original\n")
+            share("sent.txt"); tap("Send reviewed files"); find("Home")
+            wait_for(lambda: any(row[1] == "sent.txt" and row[2] == "sent" for row in ledger()))
+            up = native_uploads(); assert len(up) == 1 and up[0]["sha256"] == hashlib.sha256(b"Invented shared original\n").hexdigest() and up[0]["source"].startswith("android-share:") and not up[0]["cookie"]
+            passed("shared-original-exact-bytes-source-and-receipt")
+            fixture_file("parallel.txt", b"Invented concurrent renewal\n")
+            refresh_before = sum(r.get("kind") == "post" and r["path"].endswith("/refresh") for r in requests)
+            faults["parallel"] = {"ingest": False, "apps": False}
+            share("parallel.txt"); tap("Send reviewed files"); find("Home")
+            wait_for(lambda: any(r["filename"] == "parallel.txt" for r in native_uploads()))
+            tap("Home"); tap("Refresh apps"); find("HMdemo")
+            wait_for(lambda: any(row[1] == "parallel.txt" and row[2] == "sent" for row in ledger()))
+            assert all(faults["parallel"].values())
+            assert sum(r.get("kind") == "post" and r["path"].endswith("/refresh") for r in requests) == refresh_before + 1
+            faults["parallel"] = None
+            passed("foreground-and-background-expiry-share-one-refresh-owner")
+            tap("Uploads off")
+            uncertain_before = len(native_uploads())
+            fixture_file("uncertain.txt", b"Invented uncertain delivery\n")
+            faults["accepted503"] = True; share("uncertain.txt"); tap("Send reviewed files"); find("Home")
+            wait_for(lambda: len(native_uploads()) == uncertain_before + 1)
+            wait_for(lambda: any(row[1] == "uncertain.txt" and row[2] == "queued" for row in ledger()))
+            adb("shell", "am", "force-stop", PACKAGE); launch(); find("Uploads off"); find("1 upload waiting"); tap("Uploads off"); tap("Retry waiting uploads")
+            wait_for(lambda: any(row[1] == "uncertain.txt" and row[2] == "known" for row in ledger()))
+            assert len(native_uploads()) == uncertain_before + 1
+            passed("uncertain-delivery-restart-adopts-index-without-reupload")
+            fixture_file("refused.txt", b"Invented permanent refusal\n")
+            faults["upload413"] = True
+            share("refused.txt"); tap("Send reviewed files"); find("Home")
+            wait_for(lambda: any(r[1] == "refused.txt" and r[2] == "failed" for r in ledger()))
+            find("The file exceeds the HMC upload limit. Choose a smaller file.")
+            scroll_to("Resend failed (1)"); tap("Resend failed (1)")
+            wait_for(lambda: any(r[1] == "refused.txt" and r[2] == "sent" for r in ledger()))
+            fixture_file("late-refusal.txt", b"Invented final destination refusal\n")
+            faults["pendingDelivery"] = True
+            share("late-refusal.txt"); tap("Send reviewed files"); find("Home")
+            wait_for(lambda: any(r[1] == "late-refusal.txt" and r[2] == "confirming" for r in ledger()))
+            import sqlite3
+            with sqlite3.connect(out / "ledger.db") as db:
+                prior_id = db.execute("SELECT id FROM queue WHERE name='late-refusal.txt'").fetchone()[0]
+            faults["pendingDelivery"] = False
+            refused_receipt = mock.HMC_RECEIPTS[faults["lateReceipt"] - 1]
+            mock.DEMO_ITEMS.pop(refused_receipt["uri"].rsplit("/", 1)[-1], None)
+            refused_receipt.update(result="refused", detail="Invented asynchronous refusal", uri=None, label=None)
+            adb("shell", "am", "force-stop", PACKAGE); launch(); find("Uploads off"); find("! 1 upload failed", timeout=40); find("Uploads off")
+            for scale in ["1.0", "2.0"]:
+                adb("shell", "settings", "put", "system", "font_scale", scale)
+                for mode in ["no", "yes"]:
+                    adb("shell", "cmd", "uimode", "night", mode); time.sleep(1.5); find("! 1 upload failed"); find("HMdemo")
+                    (out / ("home-upload-failed-" + scale[0] + "x-" + ("dark" if mode == "yes" else "light") + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
+            adb("shell", "settings", "put", "system", "font_scale", "1.0"); adb("shell", "cmd", "uimode", "night", "no"); time.sleep(1.5)
+            passed("home-names-waiting-and-failed-uploads-apart-from-the-sync-switch")
+            tap("Uploads off")
+            scroll_to("Resend failed (1)"); tap("Resend failed (1)")
+            wait_for(lambda: any(r[1] == "late-refusal.txt" and r[2] == "sent" for r in ledger()))
+            assert sum(r["filename"] == "late-refusal.txt" for r in native_uploads()) == 2
+            assert mock.HMC_RECEIPTS[-1]["filename"] == "late-refusal.txt" and mock.HMC_RECEIPTS[-1]["result"] == "delivered"
+            with sqlite3.connect(out / "ledger.db") as db:
+                assert db.execute("SELECT id FROM queue WHERE name='late-refusal.txt'").fetchone()[0] != prior_id
+            passed("destination-failure-after-restart-resends-with-new-identity")
+            fixture_file("discard.txt", b"Invented removable refusal\n")
+            faults["upload413"] = True
+            share("discard.txt"); tap("Send reviewed files"); find("Home")
+            wait_for(lambda: any(r[1] == "discard.txt" and r[2] == "failed" for r in ledger()))
+            import sqlite3
+            with sqlite3.connect(out / "ledger.db") as db: identity = db.execute("SELECT id FROM queue WHERE name=?", ("discard.txt",)).fetchone()[0]
+            original = "no_backup/uploads/" + identity + ".original"
+            assert hashlib.sha256(adb("shell", "run-as", PACKAGE, "cat", original)).digest() == hashlib.sha256(b"Invented removable refusal\n").digest()
+            count_before_remove = len(native_uploads())
+            scroll_to("Remove failed files"); tap("Remove failed files")
+            wait_for(lambda: not any(r[1] == "discard.txt" for r in ledger()))
+            assert not adb("shell", "run-as", PACKAGE, "ls", original, check=False).strip()
+            assert len(native_uploads()) == count_before_remove
+            passed("permanent-refusal-retains-bytes-for-explicit-retry-or-local-removal")
+            tap("Home"); tap("Sign out"); find("Username")
+            sign_in("bob"); tap("Uploads off"); assert not any(node.get("text") in ["sent.txt", "uncertain.txt"] for node in tree().iter("node"))
+            assert not any(row["user"] == "bob" for row in native_uploads())
+            passed("account-partition-and-logout-pause")
+            tap("Home"); tap("Sign out"); sign_in()
+            passage = "Invented_timetable_Monday_9:00"; sent = len(native_uploads())
+            adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.ShareActivity", "-a", "android.intent.action.SEND", "-t", "text/plain", "--es", "android.intent.extra.TEXT", passage)
+            find("Send reviewed files")
+            rows = [row for row in ledger() if row[1] == "Shared text.txt"]
+            assert len(rows) == 1 and rows[0][2] == "review" and rows[0][3] == hashlib.sha256(passage.encode()).hexdigest(), rows
+            tap("Discard reviewed files"); time.sleep(1)
+            assert not any(row[1] == "Shared text.txt" for row in ledger()) and len(native_uploads()) == sent
+            passed("a-shared-passage-is-reviewed-as-a-text-file"); launch()
+            # Only invented images are permitted in this emulator's library.
+            existing = adb("shell", "content", "query", "--uri", "content://media/external_primary/images/media", "--projection", "_id").decode()
+            assert "Row:" not in existing, "Use an empty isolated emulator media library"
+            paths = adb("shell", "find", "/sdcard/Pictures", "/sdcard/DCIM", "-type", "f", check=False).decode().splitlines()
+            assert not any(p.lower().endswith((".png", ".jpg", ".jpeg", ".heic", ".mp4", ".mov")) for p in paths), "Use an empty isolated emulator media library"
+            def api(path, body, mime="application/json", token=None):
+                headers = {"Content-Type": mime, "X-Fixture-Setup": "yes"}
+                if token: headers["Authorization"] = "Bearer " + token
+                return json.load(urllib.request.urlopen(urllib.request.Request(origin + "/_hmc/api/" + path, data=body, headers=headers)))
+            token = api("login", b'{"user":"alice","passphrase":"alice-pass"}')["access_token"]
+            media_uris = []
+            def image_bytes(i):
+                def chunk(kind, data): return struct.pack("!I", len(data)) + kind + data + struct.pack("!I", zlib.crc32(kind + data) & 0xffffffff)
+                return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", 16, 16, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\x00" + bytes([i, 40, 100]) * 16) * 16)) + chunk(b"IEND", b"")
+            gps_script = out / "invented-gps.swift"
+            gps_script.write_text('''import Foundation
+import CoreGraphics
+import ImageIO
+let context = CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.7, alpha: 1))
+context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+let url = URL(fileURLWithPath: CommandLine.arguments[1])
+let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil)!
+let gps: [CFString: Any] = [kCGImagePropertyGPSLatitude: 12.345, kCGImagePropertyGPSLatitudeRef: "N", kCGImagePropertyGPSLongitude: 67.89, kCGImagePropertyGPSLongitudeRef: "E"]
+CGImageDestinationAddImage(destination, context.makeImage()!, [kCGImagePropertyGPSDictionary: gps] as CFDictionary)
+precondition(CGImageDestinationFinalize(destination))
+let source = CGImageSourceCreateWithURL(url as CFURL, nil)!
+let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)! as NSDictionary
+precondition(properties[kCGImagePropertyGPSDictionary] != nil)
+''')
+            subprocess.run(["swift", str(gps_script), str(out / "invented-12.jpg")], check=True, capture_output=True)
+            for i in range(13):
+                data = (out / "invented-12.jpg").read_bytes() if i == 12 else image_bytes(i)
+                name = "invented-" + str(i) + (".jpg" if i == 12 else ".png")
+                mime = "image/jpeg" if i == 12 else "image/png"
+                boundary = "fixture" + str(i)
+                body = ("--"+boundary+'\r\nContent-Disposition: form-data; name="targets"\r\n\r\nauto\r\n--'+boundary+'\r\nContent-Disposition: form-data; name="source"\r\n\r\nfixture-media:'+str(i)+'\r\n--'+boundary+'\r\nContent-Disposition: form-data; name="file"; filename="'+name+'"\r\nContent-Type: '+mime+'\r\n\r\n').encode()+data+("\r\n--"+boundary+"--\r\n").encode()
+                api("ingest", body, "multipart/form-data; boundary="+boundary, token)
+                raw = adb("shell", "content", "call", "--uri", "content://"+PROBE+".fixtures", "--method", "image", "--arg", name).decode()
+                uri = re.search(r"content://[a-zA-Z0-9_./]+", raw).group(0); media_uris.append(uri)
+                adb("shell", "content", "write", "--uri", "content://"+PROBE+".fixtures/images/"+name, input=data)
+                adb("shell", "content", "call", "--uri", "content://"+PROBE+".fixtures", "--method", "publish", "--arg", name)
+            adb("uninstall", PACKAGE); adb("install", str(apk)); sign_in(); tap("Uploads off")
+            def permissions(allow):
+                seen, deadline, settled = 0, time.monotonic() + 40, None
+                while time.monotonic() < deadline:
+                    root = tree()
+                    choices = [n.get("text", "") for n in root.iter("node") if n.get("package", "").endswith(".permissioncontroller")]
+                    labels = ["Allow all", "Allow"] if allow else ["Don't allow", "Don’t allow", "Deny"]
+                    choice = next((x for x in labels if x in choices), None)
+                    if choice:
+                        tap(choice); seen += 1; settled = None
+                    elif seen and not choices:
+                        if settled is None: settled = time.monotonic()
+                        if time.monotonic() - settled > 1: return
+                    time.sleep(.2)
+                raise AssertionError("Permission flow did not finish")
+            before = len(native_uploads()); tap("Enable media sync"); permissions(False)
+            find("Uploads off"); assert len(native_uploads()) == before
+            passed("media-permission-refusal-keeps-uploads-off")
+            before = len(native_uploads())
+            tap("Choose photos or videos"); permissions(True)
+            deadline = time.monotonic() + 20
+            while True:
+                root = tree()
+                (out / "document-picker.xml").write_bytes(ET.tostring(root))
+                match = next((n for n in root.iter("node") if n.get("text") == "invented-12.jpg"), None)
+                if match is not None: break
+                if time.monotonic() > deadline: raise AssertionError("Original JPEG missing from document picker")
+                time.sleep(.3)
+            tap(match.get("text") or match.get("content-desc"))
+            find("Send reviewed files"); assert len(native_uploads()) == before
+            tap("Send reviewed files"); find("Home")
+            wait_for(lambda: any(r[1] == "invented-12.jpg" and r[2] == "known" and r[3] == hashlib.sha256((out / "invented-12.jpg").read_bytes()).hexdigest() for r in ledger()))
+            find("Uploads off"); assert len(native_uploads()) == before
+            passed("document-photo-picker-preserves-original-without-enabling-sync")
+            tap("Enable media sync"); tap("Upload only"); find("Media sync on")
+            wait_for(lambda: len([r for r in ledger() if r[2] == "known" and r[5].startswith("android-media:")]) == 13, seconds=120)
+            assert len(native_uploads()) == before
+            assert len([r for r in requests if r.get("kind") == "claim" and r["user"] == "alice"]) >= 13
+            assert any(r.get("kind") == "index" and (r.get("query") or {}).get("after") for r in requests)
+            passed("reinstall-thirteen-media-claims-zero-upload-with-paged-index")
+            def receipts_reads(): return len([r for r in requests if r.get("kind") == "index" and r["route"] == "receipts"])
+            baseline = receipts_reads()
+            scroll_to("Receipts"); tap("Receipts")
+            wait_for(lambda: receipts_reads() > baseline)
+            for _ in range(12):
+                seen = receipts_reads()  # `before` stays the upload count the next check compares with.
+                scroll_to("Older receipts"); tap("Older receipts")
+                wait_for(lambda: receipts_reads() > seen)
+            scroll_to("invented-12.jpg")
+            passed("native-paginated-receipt-recovery")
+            adb("shell", "am", "force-stop", PACKAGE)
+            adb("shell", "pm", "revoke", PACKAGE, "android.permission.ACCESS_MEDIA_LOCATION")
+            launch(); tap("Uploads on")
+            find("Allow original photo metadata access, including embedded locations, to match and send exact files.")
+            assert len(native_uploads()) == before
+            passed("original-metadata-revocation-pauses-sync-without-changed-bytes")
+            top(); tap("Turn media sync off"); find("Uploads off")
+            for permission in ["READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO"]: adb("shell", "pm", "revoke", PACKAGE, "android.permission."+permission)
+            launch(); find("Uploads off"); assert len(native_uploads()) == before
+            passed("media-disable-and-revocation-do-not-send")
+            # Force the declared threshold low only after the existing upload matrix.
+            mock.TEST["part_bytes"] = 1024
+            data = b"Invented Android part upload\n" * 151
+            fixture_file("parts.txt", data)
+            tap("Refresh apps"); find("HMdemo")
+            before_parts, before_single = len([r for r in requests if r.get("kind") == "uploadPart"]), len(native_uploads())
+            share("parts.txt"); tap("Send reviewed files"); find("Home")
+            wait_for(lambda: any(r[1] == "parts.txt" and r[2] == "sent" for r in ledger()))
+            chunks = [r for r in requests if r.get("kind") == "uploadPart"][before_parts:]
+            assert [r["bytes"] for r in chunks] == [len(data[i:i+1024]) for i in range(0, len(data), 1024)]
+            assert [r["sha256"] for r in chunks] == [hashlib.sha256(data[i:i+1024]).hexdigest() for i in range(0, len(data), 1024)]
+            assert all(r["user"] == "alice" for r in chunks)
+            assert len(native_uploads()) == before_single
+            assert any(r.get("kind") == "post" and r["path"].endswith("/complete") for r in requests)
+            assert any(r["sha256"] == hashlib.sha256(data).hexdigest() and r["source"] for r in mock.HMC_RECEIPTS)
+            passed("declared-threshold-sends-exact-parts-and-completes-without-single-post")
+            mock.TEST.pop("part_bytes", None)
+            tap("Uploads off")
+            for mode in ["no", "yes"]:
+                adb("shell", "cmd", "uimode", "night", mode); time.sleep(2); find("Enable media sync")
+                (out / ("uploads-" + ("dark" if mode == "yes" else "light") + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
+            adb("shell", "settings", "put", "system", "font_scale", "2.0"); time.sleep(2); find("Home")
+            (out / "uploads-large.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            scroll_to("Enable media sync")
+            (out / "uploads-large-controls.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            passed("native-upload-themes-and-large-text")
+        elif args.scenario == "attention":
+            def screenshot(name):
+                (out / (name + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
+            def rect(node):
+                return list(map(int, re.findall(r"-?\d+", node.get("bounds"))))
+            density = int(adb("shell", "wm", "density").decode().splitlines()[-1].split()[-1])
+            target = round(48 * density / 160)
+            def control(node, root=None):
+                if root is None:
+                    # The screen may have moved on between the caller's find and this read.
+                    for _ in range(8):
+                        root = tree()
+                        if any(candidate.attrib == node.attrib for candidate in root.iter("node")): break
+                        node = find(node.get("text") or node.get("content-desc"))
+                parents = {child: parent for parent in root.iter("node") for child in parent}
+                match = next((candidate for candidate in root.iter("node") if candidate.attrib == node.attrib), node)
+                while match is not None and match.get("clickable") != "true":
+                    match = parents.get(match)
+                return match
+            def button(node, root=None):
+                named = control(node, root)
+                assert named is not None, node.attrib
+                x1, y1, x2, y2 = rect(named)
+                assert min(x2 - x1, y2 - y1) >= target - 1, (target, named.attrib)
+                return (x1, y1, x2, y2)
+            def status(count, connection):
+                button(find("HMC needs attention", attribute="content-desc"))
+                tap("HMC needs attention")
+                find("Needs attention: " + str(count))
+                find("Connection: " + connection)
+                labels = [n.get("text") for n in tree().iter("node") if n.get("text")]
+                assert labels == ["HMC needs attention", "Needs attention: " + str(count), "Connection: " + connection], labels
+            def back():
+                adb("shell", "input", "keyevent", "4")
+            def card(subject, status_label, last_line, action):
+                subject_node = scroll_to(subject, predicate=lambda n: n.get("heading") == "true")
+                root = tree()
+                start_y = rect(subject_node)[1]
+                def next_text(label, below):
+                    return min((n for n in root.iter("node") if n.get("text") == label and rect(n)[1] >= below and n.get("visible") == "true"), key=lambda n: rect(n)[1])
+                status_node = next_text(status_label, start_y)
+                version_node = next_text(last_line, rect(status_node)[3])
+                labels = [next_text(label, rect(version_node)[3]) for label in [action, "Details", "Acknowledge"]]
+                heights = [rect(n)[3] - rect(n)[1] for n in labels]
+                assert max(heights) - min(heights) <= 2, heights
+                boxes = [button(node, root) for node in labels]
+                assert boxes[0][0] < boxes[1][0] < boxes[2][0] and len({b[1::2] for b in boxes}) == 1, boxes
+                return boxes
+            def tap_box(box):
+                adb("shell", "input", "tap", str((box[0]+box[2])//2), str((box[1]+box[3])//2))
+            def writes():
+                return [r for r in requests if r["kind"] == "attentionWrite"]
+
+            adb("shell", "cmd", "uimode", "night", "no")
+            adb("shell", "settings", "put", "system", "font_scale", "1.0")
+            launch(); find("Username"); write("Username", "alice"); write("Passphrase", "alice-pass")
+            back(); tap("Sign in"); find("Refresh apps")
+            status(4, "OK")
+            button(find("Needs attention: 4"))
+            assert control(find("Connection: OK")) is None
+            screenshot("status-light")
+            tap("Needs attention: 4"); find("Attention")
+            passed("two-row-status-opens-actionable-attention")
+
+            fixtures = [
+                ("HMdemo", "Update available", "v0002 available, running v0001", "Update", "Available: v0002"),
+                ("HMC", "Update available", "v1890 available, running v1880", "Update", "Available: v1890"),
+                ("Ruleset Inbox", "New items", "Shared drive has 3 new items since it was measured.", "Open", "Source: Shared drive"),
+                ("demo-secret", "Secret read on the host", "Read by root in the last day.", "Open", "Read by: root"),
+            ]
+            back(); find("Refresh apps")
+            # Compare the same open update, light/dark and Android's maximum font scale.
+            for name, night, scale in [("attention-light", "no", "1.0"), ("attention-dark", "yes", "1.0"), ("attention-largest-text", "yes", "2.0")]:
+                adb("shell", "cmd", "uimode", "night", night)
+                adb("shell", "settings", "put", "system", "font_scale", scale)
+                launch(); status(4, "OK"); tap("Needs attention: 4"); find("Attention")
+                card(*fixtures[0][:4]); screenshot(name)
+                back(); find("Refresh apps")
+            passed("light-dark-and-largest-font-controls-visible")
+            adb("shell", "cmd", "uimode", "night", "no")
+            adb("shell", "settings", "put", "system", "font_scale", "1.0")
+            launch(); status(4, "OK"); tap("Needs attention: 4"); find("Attention")
+            for subject, state, summary, action, fact in fixtures:
+                boxes = card(subject, state, summary, action)
+                tap_box(boxes[1]); find("Attention item"); find("Reported by HMC"); scroll_to(fact)
+                back(); find("Attention")
+            assert not writes(), writes()
+            passed("four-uniform-headers-horizontal-controls-read-only-details")
+            tap_box(card(*fixtures[1][:4])[0]); find("Update to v1890?"); tap("Cancel"); find("Attention")
+            assert not writes()
+            tap_box(card(*fixtures[2][:4])[0]); find("Invented Attention page"); back(); find("Attention")
+            tap_box(card(*fixtures[3][:4])[0]); find("Invented Attention page"); back(); find("Attention")
+            assert [r["path"] for r in requests if r["kind"] == "attentionPage"] == ["/_hmc/routing", "/_hmc/audit?what=host.secret.read"]
+            assert not writes()
+            passed("hmc-update-cancel-and-declared-ruleset-audit-destinations")
+            tap_box(card(*fixtures[0][:4])[0]); find("Update to v0002?")
+            offer = next(item["update"] for item in mock.HMC_ATTENTION if item["key"] == "newer:demo@0.0.2")
+            offer["tag"] = "v0003"
+            tap("Update"); find("The update offer changed. Review it before trying again.")
+            assert not writes()
+            passed("changed-update-offer-requires-fresh-confirmation")
+            offer["tag"] = "v0002"
+            back(); find("Refresh apps"); tap("Refresh apps")
+            status(4, "OK"); tap("Needs attention: 4"); find("Attention")
+            tap_box(card(*fixtures[0][:4])[0]); find("Update to v0002?"); tap("Update"); find("Update requested")
+            assert writes() == [{"kind":"attentionWrite","path":"/_hmc/api/ops/apps/demo/update","body":{"tag":"v0002"}}], writes()
+            passed("managed-update-posts-declared-tag-once")
+            back(); find("Refresh apps")
+
+            # A real transport outage and a reachable but temporarily unavailable Attention endpoint.
+            port = "tcp:" + str(server.server_port)
+            adb("reverse", "--remove", port)
+            tap("Refresh apps")
+            status(4, "Not OK")
+            retry = button(find("Connection: Not OK"))
+            screenshot("status-outage")
+            adb("reverse", port, port)
+            faults["attentionUnavailable"] = True
+            before = sum(r["kind"] == "attentionRead" for r in requests)
+            x, y = (retry[0]+retry[2])//2, (retry[1]+retry[3])//2
+            adb("shell", f"input tap {x} {y}; input tap {x} {y}")
+            deadline = time.monotonic() + 15
+            while control(find("Connection: Not OK")).get("enabled") != "true":
+                if time.monotonic() >= deadline: raise AssertionError("Retry did not complete")
+                time.sleep(.15)
+            assert sum(r["kind"] == "attentionRead" for r in requests) == before + 1
+            faults["attentionUnavailable"] = False
+            tap("Connection: Not OK"); find("Connection: OK")
+            assert sum(r["kind"] == "attentionRead" for r in requests) == before + 2
+            passed("transport-outage-deduplicated-retry-and-recovery")
+            tap("Needs attention: 4"); find("Attention")
+            tap_box(card(*fixtures[2][:4])[2]); scroll_to("Acknowledged by alice")
+            assert writes()[-1] == {"kind":"attentionWrite","path":"/_hmc/api/attention/ack","body":{"key":"ruleset:7","reason":""}}, writes()
+            back(); status(3, "OK"); back()
+            passed("acknowledge-updates-launcher-count")
+
+            for item in mock.HMC_ATTENTION:
+                if item["ack"] is None:
+                    item["ack"] = {"by":"alice", "at":"2026-11-23T10:00:00Z", "reason":"Fixture history"}
+            tap("Refresh apps")
+            status(0, "OK")
+            button(find("Needs attention: 0"))
+            screenshot("status-history")
+            tap("Needs attention: 0"); find("Acknowledged")
+            passed("zero-attention-opens-history")
+            back(); find("Refresh apps")
+            # Restore one open yellow alert. Keep the red health alert in history.
+            red_key, yellow_key = "health:demo", "secret-read:41"
+            yellow = next(item for item in mock.HMC_ATTENTION if item["key"] == yellow_key)
+            yellow["ack"] = None
+            restart_seed = copy.deepcopy(mock.HMC_ATTENTION)
+            tap("Refresh apps"); status(1, "OK"); tap("Needs attention: 1"); find("Attention")
+
+            def dismiss_control(header):
+                subject = scroll_to(header)
+                root = tree()
+                node = min((n for n in root.iter("node") if n.get("text") == "Dismiss" and
+                            n.get("visible") == "true" and rect(n)[1] > rect(subject)[3]), key=lambda n: rect(n)[1])
+                return button(node, root)
+            yellow_actions = card(*fixtures[3][:4])
+            yellow_dismiss = dismiss_control("Read by root in the last day.")
+            assert yellow_actions[2][2] < yellow_dismiss[0] and yellow_actions[2][1::2] == yellow_dismiss[1::2]
+            screenshot("dismiss-beside-acknowledge")
+            tap_box(yellow_dismiss)
+            find("Acknowledged")
+            assert writes()[-1]["body"] == {"key":yellow_key, "reason":"", "dismiss":True}, writes()
+
+            red_dismiss = dismiss_control("Health check failing")
+            tap_box(red_dismiss); find("Dismiss a red item")
+            before = len(writes())
+            assert control(find("Dismiss")).get("enabled") == "false"
+            screenshot("red-dismiss-reason")
+            write("android.widget.EditText", "Invented check restored", attribute="class")
+            back(); tap("Dismiss"); find("Acknowledged")
+            assert len(writes()) == before + 1 and writes()[-1]["body"] == {
+                "key":red_key, "reason":"Invented check restored", "dismiss":True
+            }, writes()
+            passed("dismiss-open-yellow-and-acknowledged-red-with-reason")
+
+            def assert_absent_after_refresh():
+                find("Refresh apps"); tap("Refresh apps"); status(0, "OK")
+                tap("Needs attention: 0"); find("Acknowledged")
+                keys = [r["keys"] for r in requests if r["kind"] == "attentionSnapshot"][-1]
+                assert {red_key, yellow_key}.isdisjoint(keys)
+                assert not any(n.get("text") in ["Health check failing", "Secret read on the host"] for n in tree().iter("node"))
+                back()
+            back(); assert_absent_after_refresh()
+            # The pinned mock stores acknowledgments in memory. Recover just the two
+            # successfully written acknowledgments from disk into a fresh listener.
+            acknowledgments = {
+                item["key"]:item["ack"] for item in mock.HMC_ATTENTION if item["key"] in {red_key, yellow_key}
+            }
+            assert all((ack or {}).get("dismissed") is True for ack in acknowledgments.values())
+            state_file = out / "persisted-dismissals.json"
+            state_file.write_text(json.dumps(acknowledgments, indent=2))
+            addr = server.server_address
+            server.shutdown(); server.server_close()
+            persisted = json.loads(state_file.read_text())
+            mock.HMC_ATTENTION[:] = restart_seed
+            for item in mock.HMC_ATTENTION:
+                if item["key"] in persisted: item["ack"] = persisted[item["key"]]
+            server = FixtureServer(addr, Handler)
+            server.aud = origin; server.direct_host = origin.split("://")[1]; server.test_control = False
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            adb("shell", "am", "force-stop", PACKAGE); launch()
+            assert_absent_after_refresh()
+            passed("dismiss-stays-gone-after-refresh-and-fixture-restart")
+
+        elif args.scenario == "gallery":
+            def rect(node): return list(map(int, re.findall(r"\d+", node.get("bounds"))))
+            def capture(name): (out / (name + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
+            def gallery_query(expected):
+                reads = [r["query"] for r in requests if r.get("kind") == "galleryRead" and r["path"] == "/demo/api/v1/photos"]
+                assert reads and reads[-1] == expected, reads[-4:]
+            def visible_names():
+                return {n.get("content-desc") for n in tree().iter("node") if n.get("visible") == "true"}
+            def desc(label, **more): return find(label, attribute="content-desc", **more)
+            def geometry(last="Photographs"):
+                rects = {label: rect(desc(label)) for label in ["HMC home", "View options", "Account menu", last, "Search", "Tools"]}
+                rects["Select"] = rect(next(n for n in tree().iter("node") if n.get("clickable") == "true" and any("Select" in (c.get("text"), c.get("content-desc")) for c in n.iter("node"))))  # its icon at the largest text
+                density = int(adb("shell", "wm", "density").decode().splitlines()[-1].split(":")[-1])
+                dp = lambda v: v * density / 160
+                for label, size in [("HMC home", 44), ("View options", 44), ("Account menu", 44), ("Search", 50), ("Tools", 50)]:
+                    r = rects[label]; assert abs(r[3] - r[1] - dp(size)) <= dp(5) and abs(r[2] - r[0] - dp(size)) <= dp(5), (label, r)
+                assert rects["HMC home"][2] < rects["View options"][0] < rects["Select"][0] < rects["Account menu"][0], rects
+                assert rects["Tools"][3] < rects["Search"][1] and rects[last][2] <= rects["Search"][0], rects
+                return rects
+            def option(label): tap("View options", attribute="content-desc"); tap(label, attribute="text")
+            def options_on(): return "Filtered" in [n.get("state") for n in tree().iter("node")]
+            def app_reload(): tap("Reload") # It opens the account menu itself.
+            def look(text):
+                if not any(n.get("class") == "android.widget.EditText" for n in tree().iter("node")): tap("Search", attribute="content-desc")
+                else:
+                    x1, y1, x2, y2 = rect(next(n for n in tree().iter("node") if n.get("class") == "android.widget.EditText"))
+                    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2)); time.sleep(.5)
+                adb("shell", "input", "keyevent", "123", *("67" for _ in range(12)))
+                type_text(text)
+
+            adb("shell", "cmd", "uimode", "night", "no")
+            adb("shell", "settings", "put", "system", "font_scale", "1.0")
+            launch(); find("Username"); write("Username", "alice"); write("Passphrase", "alice-pass")
+            adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Uploads off")
+            tap("HMFoto"); find("Art canvas"); find("Food cake")
+
+            def gallery_profile(height):
+                faults.update(galleryStress=True, galleryBulk=True, releaseImages=threading.Event(), slowSearch=threading.Event())
+                measured = {}
+                try:
+                    mark = len(requests); app_reload(); find("Archive 1")
+                    deadline = time.monotonic() + 20
+                    while time.monotonic() < deadline and not any(r.get("kind") == "galleryRead" and r["query"].get("after") == "50" for r in requests[mark:]): time.sleep(.1)
+                    time.sleep(1.5); faults["releaseImages"].set() # The first pictures were slow; metadata did not wait for them.
+                    for columns in [2, 4]:
+                        starts = len([r for r in requests if r.get("kind") == "archiveImageStart"])
+                        adb("shell", "dumpsys", "gfxinfo", PACKAGE, "reset")
+                        for up in [True] * 20 + [False] * 8: # Far down, then sharply back.
+                            low, high = str(height - 420), str(height // 4)
+                            adb("shell", "input", "swipe", "450", *( [low, "450", high] if up else [high, "450", low]), "90")
+                        time.sleep(1)
+                        frames = adb("shell", "dumpsys", "gfxinfo", PACKAGE).decode()
+                        memory = adb("shell", "dumpsys", "meminfo", PACKAGE).decode()
+                        images = [r["path"] for r in requests if r.get("kind") == "archiveImageStart"][starts:]
+                        measured[str(columns)] = {
+                            "frames": int(re.search(r"Total frames rendered: (\d+)", frames).group(1)),
+                            **{"p" + p: int(re.search(p + r"th percentile: (\d+)ms", frames).group(1)) for p in ["50", "90", "95", "99"]},
+                            "javaHeapKiB": int(re.search(r"Java Heap:\s+(\d+)", memory).group(1)),
+                            "nativeHeapKiB": int(re.search(r"Native Heap:\s+(\d+)", memory).group(1)),
+                            "imageRequests": len(images), "distinctImages": len(set(images)),
+                            "reached": max([int(n.split()[1]) for n in visible_names() if re.fullmatch(r"Archive \d+", n or "")] or [0])}
+                        running, doubled = set(), 0 # A picture dropped to stay within memory may be read again, but never twice at once.
+                        for r in requests[mark:]:
+                            if r.get("kind") == "archiveImageStart": doubled += r["path"] in running; running.add(r["path"])
+                            elif r.get("kind") == "archiveImageFinish": running.discard(r["path"])
+                        measured[str(columns)]["readTwiceAtOnce"] = doubled
+                        assert args.profile_only or doubled == 0, doubled
+                        if columns == 2:
+                            anchor = sorted(n for n in visible_names() if re.fullmatch(r"Archive \d+", n or ""))
+                            def middle(name): # A tile cut by an edge has its middle under a bar.
+                                top, bottom = [int(v) for v in re.findall(r"\d+", find(name).get("bounds"))][1::2]
+                                return height * .2 < (top + bottom) / 2 < height * .75
+                            tap(next(n for n in anchor if middle(n))); find("Photo preview", attribute="content-desc"); tap("Back"); time.sleep(1)
+                            assert set(anchor) & visible_names(), "Back lost the place in the gallery"
+                            option("4 columns"); time.sleep(1)
+                    (out / "gallery-profile.json").write_text(json.dumps(measured, indent=2)); print(json.dumps(measured))
+                finally:
+                    faults["releaseImages"].set(); faults.update(galleryStress=False, galleryBulk=False)
+                passed("ten-thousand-rows-scroll-reverse-and-keep-their-place")
+                return measured
+            if args.profile_only:
+                gallery_profile(int(re.search(r"\d+x(\d+)", adb("shell", "wm", "size").decode()).group(1)))
+                return 0
+            light = geometry()
+            capture("gallery-light")
+            passed("bars-stand-on-their-places-with-touch-sizes")
+
+            look("cake"); find("Food cake"); gallery_query({"q": "cake"})
+            assert "Art canvas" not in visible_names()
+            capture("search-applied-light")
+            tap("Food cake"); find("Photo preview", attribute="content-desc"); tap("Back")
+            find("Search photographs"); assert "Art canvas" not in visible_names()
+            tap("Clear search"); find("Art canvas"); gallery_query({})
+            look("cake"); find("Food cake"); gallery_query({"q": "cake"})
+            tap("Close search"); find("Art canvas"); gallery_query({}); find("Photographs")
+            passed("search-in-place-exact-query-results-clear-and-close")
+
+            option("Favorites only"); find("Art canvas"); find("Food soup"); gallery_query({"favorite": "true"})
+            assert {"Food cake", "Art poster"}.isdisjoint(visible_names())
+            option("Art"); find("Art canvas"); gallery_query({"favorite": "true", "label": "art"})
+            assert "Food soup" not in visible_names()
+            option("Food"); find("Food soup"); gallery_query({"favorite": "true", "label": "food"})
+            assert "Art canvas" not in visible_names()
+            option("Favorites only"); find("Food cake"); gallery_query({"label": "food"})
+            option("Food"); find("Art canvas"); gallery_query({})
+            passed("favorites-and-art-food-filters-combine-and-toggle")
+
+            find("25 Oct 2026"); find("24 Oct 2026")
+            option("By month"); find("October 2026")
+            assert not any(n.get("text") == "25 Oct 2026" for n in tree().iter("node"))
+            option("No headings"); find("Art canvas")
+            assert not any(n.get("text") == "October 2026" for n in tree().iter("node"))
+            option("By day"); find("25 Oct 2026")
+            passed("three-heading-modes-and-date-sections")
+
+            tap("Select"); tap("Art canvas"); find("Change date", predicate=lambda n: n.get("enabled") == "true")
+            tap("Done"); find("Select")
+            assert not any(n.get("text") == "Change date" for n in tree().iter("node"))
+            assert not any(r.get("kind") == "galleryWrite" for r in requests)
+            passed("select-one-then-cancel-without-mutation")
+
+            tap("Select"); find("Done")
+            def chosen(): return [n.get("state") for n in tree().iter("node")].count("Selected")
+            def tiles():
+                known = [rect(n) for n in tree().iter("node") if n.get("state") == "Not selected"]
+                return [r for r in known if r[3] - r[1] > 200]
+            def pair(): return next(((a, b) for shown in [tiles()] for a in shown for b in shown if b[0] > a[2] - 20 and abs(a[1] - b[1]) < 20), None)
+            for _ in range(4):
+                side = pair()
+                if side: break
+                adb("shell", "input", "swipe", "540", "1900", "540", "1300", "600"); time.sleep(1)
+            assert side, "Two photographs side by side"
+            left, right = side
+            y = max(left[1], right[1]) + 90; x1 = (left[0] + left[2]) // 2; x2 = (right[0] + right[2]) // 2
+            def slide(*xs):
+                moves = [f"input motionevent MOVE {a + (b - a) * n // 5} {y}" for a, b in zip(xs, xs[1:]) for n in range(1, 6)]
+                adb("shell", "; ".join([f"input motionevent DOWN {xs[0]} {y}", *moves, f"input motionevent UP {xs[-1]} {y}"])); time.sleep(.6)
+            slide(x1, x2); assert chosen() == 2, chosen(); capture("gallery-slide-light")
+            slide(x1, x2); assert chosen() == 0, chosen()
+            slide(x1, x2, x1); assert chosen() == 1, chosen()
+            def names(): return [n.get("content-desc") for n in tree().iter("node") if n.get("visible") == "true"]
+            before = names(); adb("shell", "input", "swipe", str(x1), "1800", str(x1), "1100", "400"); time.sleep(1)
+            assert before != names(), "A vertical swipe still scrolls"
+            for _ in range(4): adb("shell", "input", "swipe", str(x1), "900", str(x1), "2100", "300")
+            time.sleep(1); tap("Done"); find("Select")
+            passed("a-sideways-slide-picks-the-run-and-back-unpicks-it")
+
+            height = int(re.search(r"\d+x(\d+)", adb("shell", "wm", "size").decode()).group(1))
+            scrollable = [rect(n) for n in tree().iter("node") if n.get("scrollable") == "true"]
+            assert any(r[1] <= 5 and r[3] >= height - 5 and r[2] - r[0] >= 1075 for r in scrollable), scrollable
+            for _ in range(2): adb("shell", "input", "swipe", "540", "1800", "540", "900", "400"); time.sleep(.6)
+            assert not any(n.get("content-desc") in ["Sections", "Tools"] for n in tree().iter("node")), "The bars tuck away"
+            desc("Search"); capture("gallery-tucked")
+            adb("shell", "input", "swipe", "540", "900", "540", "1500", "400"); desc("Sections"); desc("Tools")
+            for _ in range(3): adb("shell", "input", "swipe", "540", "900", "540", "2000", "250")
+            time.sleep(1)
+            tap("Tools"); find("Open on the web")
+            menu_labels = {n.get("text") for n in tree().iter("node")}
+            assert {"Months", "Select", "Map", "Reload"}.isdisjoint(menu_labels), menu_labels
+            adb("shell", "input", "keyevent", "4")
+            passed("gallery-fills-the-screen-and-its-bars-tuck-away")
+
+            tap("Art canvas"); find("Art canvas", attribute="text")
+            preview = find("Photo preview", attribute="content-desc")
+            x1, y1, x2, y2 = rect(preview)
+            y = (y1 + y2) // 2
+            capture("photo-viewer")
+            adb("shell", "input", "swipe", str(x2 - 80), str(y), str(x1 + 80), str(y), "350")
+            find("Food cake", attribute="text")
+            tap("Back"); find("Art canvas", attribute="content-desc")
+            tap("Places"); find("Overview map"); find("A city")
+            capture("places-map-and-list")
+            tap("A city"); find("Art canvas"); find("Food cake"); gallery_query({"place": "c1"})
+            find("A city") # The place is the second line of its own page, and Back stands where the mark was.
+            tap("Back"); find("Overview map")
+            passed("viewer-swipes-and-places-map-list-opens-filtered-gallery")
+
+            tap("Photographs")
+            find("Art canvas"); adb("shell", "cmd", "uimode", "night", "yes")
+            time.sleep(2); capture("gallery-dark")
+            adb("shell", "settings", "put", "system", "font_scale", "2.0")
+            time.sleep(2); large = geometry(); capture("gallery-dark-largest-text")
+            (out / "control-bounds.json").write_text(json.dumps({"light": light, "darkLargestText": large}, indent=2))
+            assert not any(r.get("kind") == "galleryWrite" for r in requests)
+            passed("phone-width-dark-mode-largest-text-and-no-media-writes")
+
+            density = int(adb("shell", "wm", "density").decode().splitlines()[-1].split(":")[-1])
+            viewports = {}
+            def grid():
+                boxes = [rect(n) for n in tree().iter("node") if n.get("scrollable") == "true" and n.get("visible") == "true"]
+                return max(boxes, key=lambda b: (b[2]-b[0])*(b[3]-b[1]))
+            def whole_tile(name):
+                for _ in range(8):
+                    view = grid(); nodes = [n for n in tree().iter("node") if n.get("content-desc") == name and n.get("visible") == "true"]
+                    if nodes:
+                        box = rect(nodes[0])
+                        if box[1] > view[1] and box[3] < view[3]: return box, view
+                    # A tile may be almost as tall as the space for it: bring its top just under the edge, not past it.
+                    middle = (view[0] + view[2]) // 2; span = view[3] - view[1]; low = view[3] - span // 8
+                    step = -span // 4 if nodes and rect(nodes[0])[1] <= view[1] else min(span * 2 // 3, max(30, rect(nodes[0])[1] - view[1] - 30)) if nodes else span // 3
+                    start, end = (low, low - step) if step > 0 else (view[1] + span // 4, view[1] + span // 4 - step)
+                    adb("shell", "input", "swipe", str(middle), str(start), str(middle), str(end), "700"); time.sleep(.6)
+                raise AssertionError("No complete tile: " + name)
+            try:
+                for name, rotation, dpi in [("portrait", "0", density), ("small", "0", 540), ("landscape", "1", density)]:
+                    adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+                    adb("shell", "settings", "put", "system", "user_rotation", rotation); adb("shell", "wm", "density", str(dpi))
+                    for scale in ["1.0", "2.0"]:
+                        adb("shell", "settings", "put", "system", "font_scale", scale); time.sleep(1.5)
+                        for mode in ["no", "yes"]:
+                            adb("shell", "cmd", "uimode", "night", mode); time.sleep(1.2)
+                            capture("viewport-" + name + "-" + scale[0] + "x-" + ("dark" if mode == "yes" else "light"))
+                        box, view = whole_tile("Art canvas")
+                        screen = [int(v) for v in re.search(r"(\d+)x(\d+)", adb("shell", "wm", "size").decode()).groups()]
+                        if rotation == "1": screen.reverse()
+                        viewports[name + "-" + scale[0] + "x"] = {"screen": screen, "content": view, "share": round((view[3] - view[1]) / screen[1], 3), "tile": box}
+                        assert (view[3] - view[1]) / screen[1] >= .5, viewports
+                        capture("viewport-" + name + "-" + scale[0] + "x-tile")
+                        tap("Art canvas"); preview = rect(find("Photo preview", attribute="content-desc"))
+                        assert len([n for n in tree().iter("node") if n.get("text") == "Art canvas"]) == 1, "The title is repeated"
+                        view = grid(); y = str((max(preview[1], view[1]) + min(preview[3], view[3])) // 2)
+                        adb("shell", "input", "swipe", str(preview[2] - 80), y, str(preview[0] + 80), y, "350"); find("Food cake", attribute="text")
+                        capture("viewer-" + name + "-" + scale[0] + "x")
+                        tap("App menu"); find("Reload"); tap("Cancel"); tap("Back"); find("Art canvas", attribute="content-desc")
+            finally:
+                (out / "viewports.json").write_text(json.dumps(viewports, indent=2))
+                adb("shell", "wm", "density", "reset"); adb("shell", "settings", "put", "system", "user_rotation", "0")
+            passed("content-and-viewer-reachable-small-landscape-and-double-text")
+
+            adb("shell", "settings", "put", "system", "font_scale", "1.0")
+            adb("shell", "cmd", "uimode", "night", "no"); time.sleep(1.5)
+            find("Art canvas")
+            # Expand the same native gallery to a 20,000-row cursor stream with images held.
+            faults.update(galleryStress=True, galleryCycle=True, galleryPageFault=True,
+                          releaseImages=threading.Event(), slowSearch=threading.Event())
+            def gallery_reads():
+                return [r["query"] for r in requests if r.get("kind") == "galleryRead" and r["path"] == "/demo/api/v1/photos"]
+            def wait_gallery_read(query, since):
+                deadline = time.monotonic() + 12
+                while query not in gallery_reads()[since:] and time.monotonic() < deadline: time.sleep(.1)
+                assert query in gallery_reads()[since:], gallery_reads()[since:]
+            try:
+                mark = len(gallery_reads())
+                app_reload()
+                find("Archive 1")
+                wait_gallery_read({"after": "50"}, mark)
+                find("Load more again"); find("Archive 1")
+                assert gallery_reads()[mark:] == [{}, {"after": "50"}], gallery_reads()[mark:]
+                tap("Load more again")
+                find("The gallery returned a repeated page. Refresh to try again.")
+                find("Archive 1")
+                assert not any(r["kind"] == "archiveImageFinish" for r in requests)
+                faults["galleryCycle"] = False
+                mark = len(gallery_reads())
+                tap("Retry page")
+                wait_gallery_read({"after": "100"}, mark)
+                time.sleep(1)
+                assert gallery_reads()[mark:] == [{}, {"after": "50"}, {"after": "100"}], gallery_reads()[mark:]
+                faults["releaseImages"].set()
+                faults["galleryLateFault"] = True
+                for _ in range(18):
+                    if {"Archive 54", "Archive 55", "Archive 56"} & visible_names(): break
+                    adb("shell", "input", "swipe", "450", str(height-420), "450", "550", "135")
+                wait_gallery_read({"after": "150"}, mark)
+                find("Load more again")
+                shown = {n for n in visible_names() if (n or "").startswith("Archive ")}
+                assert shown
+                capture("page-four-failed-light")
+                before = len(gallery_reads())
+                tap("Load more again"); time.sleep(1.5)
+                assert gallery_reads()[before:before+1] == [{"after": "150"}], gallery_reads()[before:]
+                assert {} not in gallery_reads()[before:] and {"after": "50"} not in gallery_reads()[before:]
+                assert shown & visible_names(), (shown, visible_names())
+                assert not any(n.get("text") == "Load more again" for n in tree().iter("node"))
+                assert len(gallery_reads()[mark:]) < 11, gallery_reads()[mark:]
+                passed("failed-page-four-resumes-at-its-cursor-and-keeps-the-viewport")
+                passed("metadata-pages-before-images-with-bounded-archive-and-repeated-cursor-recovery")
+
+                before = len(gallery_reads())
+                look("slow"); wait_gallery_read({"q": "slow"}, before)
+                look("latest"); wait_gallery_read({"q": "latest"}, before)
+                find("Latest result")
+                faults["slowSearch"].set()
+                time.sleep(.5)
+                find("Latest result")
+                assert "Obsolete result" not in visible_names()
+                passed("obsolete-gallery-query-never-replaces-a-later-result")
+            finally:
+                faults["releaseImages"].set(); faults["slowSearch"].set()
+                faults["galleryStress"] = False
+            tap("Close search"); find("Art canvas")
+            gallery_profile(height)
+
+            # The pinned mock mounts one demo app at a time. Switch its declaration between sign-ins.
+            tap("Sign out"); find("Username")
+            meme = {
+                "kind": "meme", "title": {"en": "Memes"}, "icon": "meme", "layouts": ["gallery"],
+                "gallery": {"columns": [1, 2], "tile": "whole"},
+                "list": {"path": "api/hm/items", "page": "cursor", "search": True, "random": True,
+                         "histogram": True, "filters": [{"key": "favorite"}]},
+                "detail": {"path": "api/hm/items/{id}"},
+                "fields": [
+                    {"key": "name", "type": "text", "role": "title", "label": {"en": "Name"}},
+                    {"key": "picture", "type": "image", "role": "thumb", "label": {"en": "Picture"}},
+                    {"key": "taken", "type": "date", "role": "date", "label": {"en": "Date"}},
+                    {"key": "favorite", "type": "bool", "label": {"en": "Favorite"}},
+                ],
+                "actions": [{"id": "favorite", "label": {"en": "Favorite"}, "method": "PATCH", "path": "api/hm/items/{id}",
+                             "form": [{"key": "favorite", "type": "bool", "label": "Favorite"}]},
+                            {"id": "date", "label": {"en": "Change date"}, "method": "POST", "path": "api/hm/items/date",
+                             "many": True, "form": [{"key": "taken", "type": "date", "label": "Date"}]}],
+            }
+            mock.DEMO_CONTRACT.update(app="hmeme", name="HMeme", entities=["meme"])
+            mock.DEMO_VIEWS["entities"] = [meme]
+            mock.DEMO_PATHS["api/hm/items"] = meme
+            mock.DEMO_CONTENT["meme"] = [
+                {"id": str(i), "name": caption, "picture": "fixtures/gallery.svg",
+                 "taken": ("2026-10-25" if i < 3 else "2026-09-12"), "favorite": i != 2}
+                for i, caption in enumerate(("Moon joke", "Cloud joke", "Sun joke", "Star joke"), 1)
+            ]
+            adb("shell", "cmd", "uimode", "night", "no")
+            adb("shell", "settings", "put", "system", "font_scale", "1.0")
+            find("Username"); write("Username", "alice"); write("Passphrase", "alice-pass")
+            adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Uploads off")
+            tap("HMeme"); find("Moon joke"); find("Cloud joke")
+            meme_light = geometry("Memes")
+            assert rect(find("Random", attribute="content-desc"))[1] == rect(find("Memes", attribute="content-desc"))[1]
+            capture("hmeme-gallery-light")
+            tap("View options"); find("By day"); assert "Months" not in {n.get("text") for n in tree().iter("node")}
+            adb("shell", "input", "keyevent", "4")
+            passed("hmeme-gallery-shares-controls-and-two-primary-tabs")
+
+            def meme_query():
+                reads = [r["query"] for r in requests if r.get("kind") == "galleryRead" and r["path"] == "/demo/api/hm/items"]
+                return reads[-1] if reads else None
+
+            look("Moon"); find("Moon joke"); assert meme_query() == {"q": "Moon"}, meme_query()
+            assert "Cloud joke" not in visible_names()
+            tap("Close search"); find("Cloud joke")
+            option("Favorites only"); find("Sun joke"); assert meme_query() == {"favorite": "true"}, meme_query()
+            assert "Cloud joke" not in visible_names()
+            option("By month"); find("October 2026")
+            tap("Select"); tap("Moon joke"); find("Change date", predicate=lambda n: n.get("enabled") == "true")
+            tap("Done"); find("Select")
+            passed("hmeme-search-favorites-headings-and-selection")
+
+            def made_heart(): return [r for r in requests if r.get("kind") == "galleryWrite" and r["method"] == "PATCH" and r["path"].startswith("/demo/api/hm/items/")]
+            def drawn_title(previous=None):
+                deadline = time.monotonic() + 25
+                while time.monotonic() < deadline:
+                    for node in tree().iter("node"):
+                        title = node.get("text", "")
+                        if title.endswith(" joke") and title != previous: return title
+                raise AssertionError("Random did not show a meme")
+
+            tap("Random", attribute="content-desc")
+            first = drawn_title()
+            assert meme_query() == {"order": "random", "limit": "20"}, meme_query()
+            assert find("Previous").get("enabled") == "false", "Previous must be disabled on the first draw"
+            tap("Another"); second = drawn_title(previous=first)
+            tap("Previous"); find(first, attribute="text")
+            tap("Another"); find(second, attribute="text")
+            capture("hmeme-random-light")
+            assert find("Favorite", attribute="content-desc") is not None
+            tap("Favorite", attribute="content-desc"); wait_write = time.monotonic() + 15
+            while not made_heart() and time.monotonic() < wait_write: time.sleep(.25)
+            assert len(made_heart()) == 1, "One tap must send one change"
+            tap("Share", attribute="content-desc"); time.sleep(3); capture("hmeme-random-share"); adb("shell", "input", "keyevent", "4"); find("Another")
+            tap(second, attribute="content-desc"); find("Favorite") # a tap on the picture; the name is the heading, not a field again
+            tap("Back"); find(second, attribute="text"); find("Another")
+            tap("Memes", attribute="content-desc"); find("October 2026")
+            assert "Cloud joke" not in visible_names()
+            tap("Random", attribute="content-desc"); find(second, attribute="text")
+            passed("hmeme-random-draw-previous-detail-and-tab-state")
+
+            def made(at, method="GET"): return [r for r in requests if r.get("kind") == "memeMaker" and r["at"] == at and r["method"] == method]
+            tap("Tools"); tap("Make a meme", attribute="text"); find("Invented cat"); find("Invented sea, CC BY · A. Example")
+            capture("hmeme-maker-pictures")
+            write("Search templates", "nothing"); find("No match"); assert made("backgrounds")[-1]["query"] == {"q": "nothing"}
+            adb("shell", "input", "keyevent", "4"); tap("Color"); find("Teal"); tap("Saved"); tap("Invented cat")
+            find("Meme"); word = rectangle(find("Save")) # the word stands in its button, which says whether it works
+            around = [n for n in tree().iter("node") if n.get("clickable") == "true" and rectangle(n)[0] <= word[0] and rectangle(n)[1] <= word[1] and rectangle(n)[2] >= word[2] and rectangle(n)[3] >= word[3]]
+            assert [n.get("enabled") for n in around] == ["false"], "A meme without words must not be saved"
+            write("Line 1", "It works"); adb("shell", "input", "keyevent", "4")
+            write("Line 2", "on my phone"); adb("shell", "input", "keyevent", "4")
+            stage = find("Meme"); assert "It works, on my phone" in ET.tostring(stage, encoding="unicode"), "The stage must say its words"
+            left, top, right, bottom = map(int, re.findall(r"-?\d+", stage.get("bounds")))
+            adb("shell", "input", "swipe", str((left + right) // 2), str(top + (bottom - top) // 10), str((left + right) // 2), str(top + (bottom - top) // 2), "500")
+            time.sleep(1); capture("hmeme-maker-words")
+            tap("Back"); tap("Invented cat"); find("Meme"); find("It works", attribute="text")
+            tap("Save"); find("Random", attribute="content-desc")
+            sent = made("", "POST"); assert len(sent) == 1 and sent[0]["png"] and sent[0]["words"], sent
+            tap("Tools"); tap("Make a meme", attribute="text"); tap("Color"); tap("Blue"); write("Line 1", "Again"); adb("shell", "input", "keyevent", "4")
+            tap("Save"); find("This meme is already in HMeme."); tap("OK"); find("Random", attribute="content-desc")
+            passed("hmeme-maker-picture-words-move-save-and-duplicate")
+
+            adb("shell", "cmd", "uimode", "night", "yes")
+            time.sleep(2); capture("hmeme-random-dark")
+            adb("shell", "settings", "put", "system", "font_scale", "2.0")
+            time.sleep(2); find("Another"); find("Share"); capture("hmeme-random-dark-largest-text")
+            tap("Memes", attribute="content-desc")
+            meme_large = geometry("Memes"); capture("hmeme-gallery-dark-largest-text")
+            (out / "hmeme-control-bounds.json").write_text(json.dumps({"light": meme_light, "darkLargestText": meme_large}, indent=2))
+            assert [r for r in requests if r.get("kind") == "galleryWrite"] == made_heart(), "Only the heart writes"
+            passed("hmeme-dark-largest-text-and-no-media-writes")
+
+        elif args.scenario == "native-views":
+            configuration = adb("shell", "am", "get-config").decode()
+            assert "-en-rUS-" in configuration, "Use an English (United States) emulator for native-views"
+            adb("shell", "settings", "put", "system", "time_12_24", "12")
+            assert adb("shell", "settings", "get", "system", "time_12_24").strip() == b"12"
+            (out / "device-format.txt").write_text(configuration + "time_12_24: 12\n")
+            def wait_for(predicate, seconds=60):
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline:
+                    if predicate(): return
+                    time.sleep(.3)
+                raise AssertionError("Native content condition timed out")
+            def top():
+                for _ in range(7): adb("shell", "input", "swipe", "550", "700", "550", "1800", "120")
+            def bounds(label): return list(map(int, re.findall(r"\d+", find(label).get("bounds"))))
+            def writes(): return [r for r in requests if r.get("kind") == "nativeWrite"]
+            def ready_native(): find("Меню приложения" if faults.get("language") == "ru" else "App menu")
+            def choose(current, target): tap(current); tap(target); ready_native()
+            def restart_native(): tap("HMC home"); find("Refresh apps"); find("HMdemo"); tap("HMdemo"); ready_native()
+            launch(); find("Username"); write("Username", "alice"); write("Passphrase", "alice-pass")
+            adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Uploads off")
+            tap("HMdemo"); find("Notes"); find("List"); scroll_to("First note")
+            assert not any(n.get("text") == "Invented unsupported audio" for n in tree().iter("node"))
+            passed("first-entity-custom-fallback-and-future-field-decoding")
+            scroll_to("Load more"); tap("Load more"); scroll_to("Second note"); scroll_to("Load more"); tap("Load more"); scroll_to("Third note")
+            assert any(r.get("kind") == "nativeRead" and r["query"].get("after") for r in requests)
+            top(); scroll_to("Search text"); write("Search text", "First"); adb("shell", "input", "keyevent", "4"); tap("Search"); scroll_to("First note")
+            assert any(r.get("kind") == "nativeRead" and r["query"].get("q") == "First" for r in requests)
+            passed("native-cursor-pages-and-explicit-search")
+            tap("First note"); scroll_to("Edit"); tap("Edit"); find("Label input")
+            write("Label input", "Cancelled note"); adb("shell", "input", "keyevent", "4")
+            before = len(writes()); scroll_to("Cancel"); tap("Cancel"); assert len(writes()) == before
+            find("First note"); passed("native-item-form-cancel-sends-nothing")
+            scroll_to("Edit"); tap("Edit"); find("Label input"); write("Label input", "Renamed note"); adb("shell", "input", "keyevent", "4")
+            scroll_to("Shared input"); tap("Shared input"); faults["refusePatch"] = True; scroll_to("Save"); tap("Save")
+            find("The request failed. Retry, or open the app on the web."); find("Label input")
+            scroll_to("Save"); tap("Save"); find("Renamed note")
+            assert mock.DEMO_ITEMS["1"]["label"] == "Renamed note" and mock.DEMO_ITEMS["1"]["shared"] is False
+            patches = [r for r in writes() if r["method"] == "PATCH"]
+            assert len(patches) == 2 and all(r["body"] == {"label":"Renamed note","shared":False} for r in patches)
+            tap("Back"); scroll_to("Renamed note"); passed("native-item-prefill-refusal-retry-and-back")
+            top(); tap("All"); top(); tap("Albums"); tap("Spring"); find("Albums: Spring"); tap("App menu"); tap("New note")
+            write("Label input", "Created note"); adb("shell", "input", "keyevent", "4"); scroll_to("Text input"); write("Text input", "Invented new content"); adb("shell", "input", "keyevent", "4")
+            scroll_to("Save"); tap("Save"); find("Created note")
+            created = next(k for k,v in mock.DEMO_ITEMS.items() if v["label"] == "Created note")
+            assert mock.DEMO_PHOTO_ALBUM[created] == "a2"
+            assert any(r["path"] == "/demo/api/v1/notes" and r["query"] == {"album":"a2"} for r in writes())
+            passed("native-entity-create-carries-selected-choice")
+            scroll_to("Delete note"); tap("Delete note"); before = len(writes()); tap("Cancel"); assert len(writes()) == before and created in mock.DEMO_ITEMS
+            scroll_to("Delete note"); tap("Delete note"); tap("Delete"); find("App menu"); assert created not in mock.DEMO_ITEMS
+            passed("native-delete-confirm-cancel-and-completion")
+            restart_native(); scroll_to("Renamed note"); tap("Renamed note"); scroll_to("Mark read"); tap("Mark read"); find("Read action completed")
+            assert writes()[-1]["path"] == "/demo/api/v1/notes/1/read" and writes()[-1]["body"] == {}
+            assert not any(n.get("text") == "Save" for n in tree().iter("node"))
+            tap("Back"); passed("native-empty-form-action-runs-without-blank-sheet")
+            top(); tap("App menu"); tap("Typed action"); top(); write("Count input", "5"); adb("shell", "input", "keyevent", "4")
+            tap("Category: one"); tap("two"); scroll_to("Website input"); write("Website input", "https://example.invalid/chosen"); adb("shell", "input", "keyevent", "4")
+            scroll_to("Token input"); write("Token input", "fiction-only"); adb("shell", "input", "keyevent", "4")
+            assert not any(n.get("text") == "fiction-only" for n in tree().iter("node"))
+            scroll_to("Hold to show"); box = bounds("Hold to show"); x, y = (box[0]+box[2])//2, (box[1]+box[3])//2
+            for background in [False, True]:
+                held = subprocess.Popen([str(adb_path), "-s", args.serial, "shell", "input", "swipe", str(x), str(y), str(x), str(y), "5000"], stdout=subprocess.DEVNULL)
+                find("Release to hide", timeout=4)
+                assert any(n.get("text") == "fiction-only" for n in tree().iter("node"))
+                if background: adb("shell", "input", "keyevent", "KEYCODE_HOME")
+                held.wait(timeout=8)
+                if background: launch()
+                find("Hold to show")
+                assert not any(n.get("text") == "fiction-only" for n in tree().iter("node"))
+            datetime_label = "When: 25.10.2026 14:05"
+            scroll_to(datetime_label)
+            (out / "native-eu-datetime.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            tap(datetime_label); find("OK")
+            month_nodes = {n.get("content-desc"): n for n in tree().iter("node")}
+            monday, sunday = (
+                list(map(int, re.findall(r"-?\d+", month_nodes[day].get("bounds"))))
+                for day in ("19 October 2026", "25 October 2026")
+            )
+            assert monday[0] < sunday[0] and monday[1] == sunday[1], "Oct 19 and 25 must share a Monday-first week"
+            assert any("25 Oct" in n.get("text", "") for n in tree().iter("node")), "Date picker header must be day-first"
+            (out / "native-eu-calendar.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            tap("OK"); find("14")
+            clock_labels = {n.get(key, "").casefold() for n in tree().iter("node") for key in ("text", "content-desc")}
+            assert not ({"am", "pm"} & clock_labels)
+            (out / "native-eu-clock.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            tap("Cancel"); find(datetime_label)
+            passed("native-european-formats-on-us-12-hour-device")
+            scroll_to("Save"); tap("Save"); find("Typed note")
+            typed = next(r for r in writes() if r["path"] == "/demo/api/v1/typed-form")
+            assert typed["body"]["enabled"] is False
+            assert typed["body"]["count"] == 5 and type(typed["body"]["count"]) is int and typed["body"]["category"] == "two"
+            assert typed["body"]["website"] == "https://example.invalid/chosen" and typed["secretMatchesFixture"] and typed["body"]["at"] == "2026-10-25T14:05:00Z"
+            tap("Back"); passed("native-typed-int-enum-url-secret-and-datetime-form")
+            choose("Notes", "Photos"); find("Gallery"); scroll_to("Photo 1"); a = bounds("Photo 1"); scroll_to("Photo 2"); b = bounds("Photo 2")
+            assert a[2]-a[0] < 700 and b[2]-b[0] < 700 and a[3]-a[1] > (b[3]-b[1])*1.5
+            (out / "native-gallery-whole.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            top(); tap("App menu"); tap("Columns: 2"); tap("1")
+            wait_for(lambda: bounds("Photo 5")[2] - bounds("Photo 5")[0] > 800) # one column is drawn before anything is looked for
+            scroll_to("Photo 2"); b = bounds("Photo 2"); assert b[2]-b[0] > 800
+            passed("native-gallery-preference-orientation-shape-and-columns")
+            media = [r for r in requests if r.get("kind") == "nativeMedia"]
+            assert any(r["path"].endswith("tall.jpg") for r in media) and any(r["path"].endswith("wide.svg") for r in media)
+            assert all(r["authenticated"] and not r["cookie"] for r in media)
+            passed("native-declared-media-uses-person-bearer-without-cookies")
+            top(); tap("App menu"); tap("New album"); write("Title input", "Created album"); adb("shell", "input", "keyevent", "4"); scroll_to("Save"); tap("Save"); find("Albums: Created album"); find("No items")
+            assert any(r["path"] == "/demo/api/v1/albums" and r["body"].get("title") == "Created album" for r in writes())
+            passed("native-choice-creation-selects-new-empty-collection")
+            choose("Photos", "Photos"); top(); tap("Albums"); tap("Winter"); find("Albums: Winter"); tap("Favourites")
+            find("Photo 1"); assert any(r.get("kind") == "nativeRead" and r["query"].get("album") == "a1" and r["query"].get("favorite") == "true" for r in requests)
+            passed("native-choice-and-boolean-filters-combine")
+            choose("Photos", "Photos"); top(); tap("App menu"); tap("Select items"); scroll_to("Photo 2"); tap("Photo 2"); top(); scroll_to("Change date"); tap("Change date")
+            tap("Date: Choose date"); tap("OK"); scroll_to("Save"); tap("Save"); find("App menu")
+            wait_for(lambda: any(r.get("kind") == "nativeWrite" and r["path"] == "/demo/api/v1/photos/date" for r in requests))
+            batch = next(r for r in writes() if r["path"] == "/demo/api/v1/photos/date")
+            assert batch["body"]["ids"] == ["p2"] and re.fullmatch(r"\d{4}-\d{2}-\d{2}", batch["body"]["taken"])
+            passed("native-selection-date-picker-sends-exact-ids")
+            choose("Photos", "Trips"); find("Timeline"); scroll_to("Spring trip"); tap("Spring trip"); scroll_to("A sight"); tap("A city"); find("A city"); scroll_to("48.2 · 16.37")
+            tap("Back"); find("Spring trip"); tap("Back"); find("Timeline"); scroll_to("Spring trip")
+            passed("native-timeline-reference-detail-and-back-preserve-page")
+            choose("Trips", "Places"); find("Map"); scroll_to("Overview map"); box = bounds("Overview map"); (out / "native-map.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            top(); scroll_to("Zoom in"); tap("Zoom in"); scroll_to("Overview map"); box = bounds("Overview map")
+            adb("shell", "input", "swipe", str((box[0]+box[2])//2), str((box[1]+box[3])//2), str((box[0]+box[2])//2+130), str((box[1]+box[3])//2), "500")
+            (out / "native-map-pan-zoom.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            scroll_to("A city"); tap("A city"); find("48.2 · 16.37"); tap("Back"); find("Map")
+            passed("native-map-zoom-pan-and-accessible-marker-detail")
+            tap("App menu"); tap("Help"); find("A demo app.\n\nNotes, photos, trips and places."); tap("Back")
+            choose("Places", "Notes"); tap("App menu"); tap("Ask"); scroll_to("Question"); write("Question", "apples"); adb("shell", "input", "keyevent", "4"); scroll_to("Ask"); tap("Ask")
+            find("The demo has notes and photos; the first note is about apples."); scroll_to("Renamed note"); tap("Renamed note"); find("Renamed note"); tap("Back"); find("The demo has notes and photos; the first note is about apples.")
+            passed("native-declared-help-ask-and-reference-return")
+            faults["singleChoice"] = True; restart_native(); scroll_to("Albums: Winter"); tap("App menu"); tap("New note")
+            write("Label input", "Single choice note"); adb("shell", "input", "keyevent", "4"); scroll_to("Save"); tap("Save"); find("Single choice note")
+            assert any(r["path"] == "/demo/api/v1/notes" and r["body"].get("label") == "Single choice note" and r["query"] == {"album":"a1"} for r in writes())
+            faults["singleChoice"] = False; passed("single-visible-choice-is-context-and-creation-scope")
+            faults["language"] = "ru"; restart_native(); find("Заметки"); choose("Заметки", "Photos"); find("Photos"); find("Галерея")
+            passed("household-language-and-English-label-fallback")
+            faults["language"] = "en"; faults["customOnly"] = True; tap("HMC home"); find("Refresh apps"); find("HMdemo"); tap("HMdemo"); find("Fixture page one"); tap("Home"); find("HMdemo")
+            faults["customOnly"] = False; tap("HMdemo"); find("Notes"); passed("custom-only-layout-opens-mounted-web-fallback")
+            faults["badContent"] = True; tap("App menu"); tap("Reload"); find("The request failed. Retry, or open the app on the web.")
+            faults["badContent"] = False; tap("Retry page"); scroll_to("Renamed note"); passed("malformed-known-item-shows-error-and-recovers")
+            faults["theme"] = "dark"; restart_native(); scroll_to("Renamed note"); (out / "native-declared-dark.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            faults["theme"] = None; passed("declared-app-theme-is-consumed")
+            def java_heap():
+                # Kilobytes; the summary's figure is the app's own objects, bitmaps and mapped code apart.
+                return int(re.search(r"Java Heap:\s+(\d+)", adb("shell", "dumpsys", "meminfo", PACKAGE).decode()).group(1))
+            def private_files():
+                return adb("shell", "run-as", PACKAGE, "sh", "-c", "'find cache/private -type f 2>/dev/null; true'").decode().split()
+            def appearances(name):
+                for mode in ["no", "yes"]:
+                    adb("shell", "cmd", "uimode", "night", mode); time.sleep(1.5)
+                    (out / (name + ("-dark" if mode == "yes" else "-light") + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
+                adb("shell", "cmd", "uimode", "night", "no"); time.sleep(1)
+            def chooser_open():
+                return any("ResumedActivity" in line and ("ChooserActivity" in line or "ResolverActivity" in line)
+                           for line in adb("shell", "dumpsys", "activity", "activities").decode().splitlines())
+            faults.update(largeFile="hold", largeRelease=threading.Event())
+            restart_native(); scroll_to("Renamed note"); tap("Renamed note"); scroll_to("large.txt"); before_files = private_files()
+            heap = java_heap(); tap("large.txt"); find("Cancel"); time.sleep(2)
+            held = java_heap(); assert held - heap < 24 * 1024, (heap, held)
+            assert any(" of " in (n.get("text") or "") for n in tree().iter("node")), "No measured progress"
+            appearances("transfer-progress")
+            find("Back", predicate=lambda n: n.get("enabled") == "true") # The screen stays usable beside the transfer.
+            tap("Cancel"); time.sleep(1); assert private_files() == before_files, private_files()
+            assert not any(n.get("text") == "Cancel" for n in tree().iter("node"))
+            faults["largeRelease"].set(); faults["largeFile"] = "short"
+            tap("large.txt"); find("The file could not be downloaded."); assert private_files() == before_files
+            assert not chooser_open(); appearances("transfer-failed")
+            faults["largeFile"] = "ok"; tap("Try again")
+            deadline = time.monotonic() + 40
+            while not chooser_open() and time.monotonic() < deadline: time.sleep(.3)
+            assert chooser_open(), "The finished file was not offered"
+            fresh = [f for f in private_files() if f not in before_files]
+            assert len(fresh) == 1 and fresh[0].endswith("-large.txt"), fresh
+            expected = hashlib.sha256()
+            for _ in range(large_bytes // len(large_block)): expected.update(large_block)
+            assert adb("shell", "run-as", PACKAGE, "sha256sum", fresh[0]).decode().split()[0] == expected.hexdigest()
+            (out / "transfer-memory.json").write_text(json.dumps({"fileKiB": large_bytes // 1024, "javaHeapBeforeKiB": heap, "javaHeapHalfwayKiB": held}, indent=2))
+            tree(); adb("shell", "input", "keyevent", "4"); find("Renamed note")
+            faults["largeFile"] = None
+            passed("large-file-streams-with-progress-cancel-truncation-and-retry")
+            restart_native(); choose("Notes", "Trips")
+            for mode in ["no", "yes"]:
+                adb("shell", "cmd", "uimode", "night", mode); time.sleep(2); scroll_to("Spring trip")
+                (out / ("native-" + ("dark" if mode == "yes" else "light") + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
+            adb("shell", "settings", "put", "system", "font_scale", "2.0"); time.sleep(2); scroll_to("Spring trip")
+            (out / "native-large.png").write_bytes(adb("exec-out", "screencap", "-p")); passed("native-themes-and-largest-text-controls")
+            assert not any(r.get("kind") == "ingest" for r in requests)
+            assert not any(r.get("kind") == "foreign" for r in requests)
+            assert all(not r["cookie"] for r in writes())
+            passed("native-content-never-enables-uploads-or-sends-off-origin-bearers")
+            faults["denyNative"] = True; tap("App menu"); tap("Reload"); find("Username")
+            assert any(r.get("kind") == "post" and r["path"] == "/_hmc/api/refresh" and r["refreshBody"] and not r["cookie"] for r in requests)
+            passed("native-refused-refresh-pauses-content-and-returns-to-sign-in")
+        elif args.scenario == "recovery-link":
+            import sqlite3
+            def fixture_png(r):
+                def chunk(kind, value):
+                    return struct.pack("!I", len(value)) + kind + value + struct.pack("!I", zlib.crc32(kind + value))
+                pixels = (b"\0" + bytes([r, 45, 205]) * 24) * 24
+                return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", 24, 24, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
+            def row_state(name):
+                file = out / "recovery-link-ledger.db"
+                file.write_bytes(adb("shell", "run-as", PACKAGE, "cat", "no_backup/uploads/queue.db"))
+                with sqlite3.connect(file) as db:
+                    row = db.execute("SELECT state FROM queue WHERE name=?", (name,)).fetchone()
+                    return row[0] if row else None
+            def wait_for(predicate, seconds=100):
+                end = time.monotonic() + seconds
+                while time.monotonic() < end:
+                    if predicate(): return
+                    time.sleep(.5)
+                raise AssertionError("Invented recovery link did not settle")
+            def share_media(name, data):
+                uri = "content://" + PROBE + ".fixtures/" + name
+                adb("shell", "content", "write", "--uri", uri, input=data)
+                adb("shell", "am", "start", "-W", "-n", PROBE + "/.ShareFixture", "-d", uri)
+                find("Send reviewed files"); tap("Send reviewed files"); find("Home")
+            def attention(count):
+                tap("HMC needs attention"); find("Needs attention: " + str(count))
+                adb("shell", "input", "keyevent", "4")
+            launch(); write("Username", "alice"); write("Passphrase", "alice-pass")
+            adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Uploads off")
+            share_media("invented-original.png", fixture_png(205))
+            share_media("invented-other.png", fixture_png(20))
+            wait_for(lambda: row_state("invented-original.png") == "failed" and row_state("invented-other.png") == "failed")
+            tap("Home"); tap("Refresh apps"); attention(2)
+            tap("Uploads off"); tap("Review failed uploads"); tap("invented-original.png"); tap("Send compatible copy")
+            wait_for(lambda: bool(recovery_link["attempts"]))
+            assert row_state("invented-original.png") == "failed"
+            adb("shell", "am", "force-stop", PACKAGE); launch(); tap("Uploads off")
+            wait_for(lambda: len(recovery_link["attempts"]) >= 2)
+            assert all(value == 703 for value in recovery_link["attempts"])
+            assert row_state("invented-original.png") == "failed"
+            recovery_link["delivered"] = True
+            wait_for(lambda: row_state("invented-original.png") == "recovered")
+            assert row_state("invented-other.png") == "failed"
+            tap("Home"); tap("Refresh apps"); attention(1)
+            passed("lost-recovery-reply-replays-exact-pair-and-clears-only-its-attention")
+            tap("Uploads off"); scroll_to("Receipts"); tap("Receipts"); find("invented-original (compatible).jpg")
+            tap("Undo"); tap("Confirm undo")
+            wait_for(lambda: recovery_link["undone"] and row_state("invented-original.png") == "failed")
+            assert row_state("invented-other.png") == "failed"
+            tap("HMC home"); tap("Refresh apps"); attention(2)
+            passed("undo-reopens-only-the-original-linked-failure")
+        elif args.scenario == "receipts":
+            launch(); write("Username", "alice"); write("Passphrase", "alice-pass")
+            adb("shell", "input", "keyevent", "4"); tap("Sign in"); tap("Uploads off")
+            scroll_to("Receipts"); tap("Receipts")
+            find("delivered.png"); tap("Older receipts"); find("older.png")
+            tap("delivered.png"); find("Exact delivered photo")
+            adb("shell", "input", "keyevent", "4"); tap("duplicate.png"); find("Exact duplicate photo")
+            adb("shell", "input", "keyevent", "4"); find("older.png")
+            assert [r["uri"] for r in requests if r.get("kind") == "receiptResolve"] == ["hm://hmfoto/photograph/101", "hm://hmfoto/photograph/102"]
+            assert [(r["path"], r["cookie"]) for r in requests if r.get("kind") == "receiptOpened"] == [("/hmfoto/photos/101", True), ("/hmfoto/photos/102", True)]
+            passed("receipt-pagination-and-exact-delivered-or-duplicate-destination")
+            tap("Status · All statuses"); tap("Not delivered")
+            write("android.widget.EditText", "*.HEIC", attribute="class")
+            adb("shell", "input", "keyevent", "4"); tap("Apply filters")
+            find("historic.HEIC"); (out / "receipt-filters.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            assert any(r["query"].get("q") == "*.HEIC" and r["query"].get("result") == "failed,refused"
+                       for r in requests if r.get("kind") == "receiptHistory")
+            tap("historic.HEIC"); find("Invented HEIC refusal")
+            assert len([r for r in requests if r.get("kind") == "receiptResolve"]) == 2
+            passed("pattern-and-status-match-old-receipt-without-opening-a-failed-item")
+        elif args.scenario == "device-delete":
+            import sqlite3
+            def fixture_image(number):
+                name = f"invented-{number}.png"
+                def chunk(kind, value):
+                    return struct.pack("!I", len(value)) + kind + value + struct.pack("!I", zlib.crc32(kind + value))
+                pixels = (b"\0" + bytes([number % 256, 45, 205]) * 24) * 24
+                data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", 24, 24, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
+                provider = "content://" + PROBE + ".fixtures"
+                raw = adb("shell", "content", "call", "--uri", provider, "--method", "image", "--arg", name).decode()
+                uri = re.search(r"content://[a-zA-Z0-9_./]+", raw).group(0)
+                adb("shell", "content", "write", "--uri", provider + "/images/" + name, input=data)
+                adb("shell", "content", "call", "--uri", provider, "--method", "publish", "--arg", name)
+                return uri, hashlib.sha256(data).hexdigest()
+            def present(uri):
+                return b"is_trashed=0" in adb("shell", "content", "query", "--uri", uri, "--projection", "is_trashed", check=False) # Trashed ones answer by address too.
+            def ledger(values, statement):
+                file = out / "device-delete-ledger.db"
+                file.write_bytes(adb("shell", "run-as", PACKAGE, "cat", "no_backup/uploads/queue.db"))
+                with sqlite3.connect(file) as db:
+                    return db.execute(statement, values).fetchall()
+            def wait_for(predicate, seconds=65):
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline:
+                    if predicate(): return
+                    time.sleep(.3)
+                raise AssertionError("Invented device deletion condition did not settle")
+            empty = adb("shell", "content", "query", "--uri", "content://media/external_primary/images/media", "--projection", "_id")
+            assert b"Row:" not in empty, "Use an empty isolated emulator"
+            originals = [fixture_image(number) for number in [501, 502]]
+            for permission in ["READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_VISUAL_USER_SELECTED", "ACCESS_MEDIA_LOCATION"]:
+                adb("shell", "pm", "grant", PACKAGE, "android.permission." + permission)
+            launch(); write("Username", "alice"); write("Passphrase", "alice-pass")
+            adb("shell", "input", "keyevent", "4"); tap("Sign in"); tap("Uploads off")
+            tap("Enable media sync"); tap("Upload only")
+            wait_for(lambda: len(ledger([], "SELECT media FROM hmf_original")) == 2)
+            proofs = ledger([], "SELECT media,sha FROM hmf_original ORDER BY item")
+            assert proofs == originals, proofs
+            device_delete_requests.extend([
+                {"id": 1, "uri": "hm://hmfoto/photograph/unknown", "created": "2026-12-05T07:00:00Z"},
+                {"id": 2, "uri": "hm://hmfoto/photograph/invented-501", "created": "2026-12-05T07:01:00Z"},
+            ])
+            button = "Review HMFoto deletions (1)"
+            find(button, timeout=60)
+            assert all(present(uri) for uri, _ in originals)
+            tap(button); find("Deny"); find("invented-501.png")
+            (out / "device-delete-system-confirmation.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            tap("Deny"); find(button)
+            assert all(present(uri) for uri, _ in originals)
+            assert ledger([], "SELECT request,media FROM hmf_delete_pending") == [(2, originals[0][0])]
+            passed("exact-receipt-and-cancel-keeps-the-original-and-request")
+            adb("shell", "am", "force-stop", PACKAGE); launch(); tap("Uploads on")
+            find(button); tap(button); find("invented-501.png"); tap("Allow")
+            wait_for(lambda: not present(originals[0][0]))
+            assert present(originals[1][0])
+            wait_for(lambda: not ledger([], "SELECT request FROM hmf_delete_pending"))
+            assert ledger([], "SELECT cursor FROM hmf_delete_cursor") == [(2,)]
+            assert any(row["after"] == 2 and not row["returned"] for row in requests if row.get("kind") == "deviceDeleteFeed")
+            passed("restart-and-android-confirmation-delete-only-the-matched-original")
+        elif args.scenario == "recovery":
+            import sqlite3
+            def fixture_png(r, g, b):
+                def chunk(kind, value):
+                    return struct.pack("!I", len(value)) + kind + value + struct.pack("!I", zlib.crc32(kind + value))
+                pixels = (b"\0" + bytes([r, g, b]) * 24) * 24
+                return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", 24, 24, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
+            def row(name, state):
+                end = time.monotonic() + 30
+                while time.monotonic() < end:
+                    path = out / "recovery-ledger.db"
+                    path.write_bytes(adb("shell", "run-as", PACKAGE, "cat", "no_backup/uploads/queue.db"))
+                    with sqlite3.connect(path) as db:
+                        result = db.execute("SELECT id, sha, source FROM queue WHERE name=? AND state=?", (name, state)).fetchone()
+                    if result:
+                        return result
+                    time.sleep(.25)
+                raise AssertionError(f"Upload did not enter {state}: {name}")
+            def share_media(name, data):
+                uri = "content://" + PROBE + ".fixtures/" + name
+                adb("shell", "content", "write", "--uri", uri, input=data)
+                adb("shell", "am", "start", "-W", "-n", PROBE + "/.ShareFixture", "-d", uri)
+                find("Send reviewed files"); tap("Send reviewed files"); find("Home")
+            red = fixture_png(205, 25, 45)
+            launch(); write("Username", "alice"); write("Passphrase", "alice-pass")
+            adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Uploads off")
+            share_media("invented-red.png", red)
+            red_id, red_digest, _ = row("invented-red.png", "failed")
+            assert red_digest == hashlib.sha256(red).hexdigest()
+            share_media("invented-missing.png", fixture_png(30, 45, 205))
+            missing_id, _, _ = row("invented-missing.png", "failed")
+            adb("shell", "run-as", PACKAGE, "rm", "no_backup/uploads/" + missing_id + ".original")
+            tap("Uploads off"); tap("Review failed uploads")
+            write("android.widget.EditText", "invented-red", attribute="class")
+            adb("shell", "input", "keyevent", "4")
+            assert not any(n.get("text") == "invented-missing.png" for n in tree().iter("node"))
+            tap("invented-red.png"); tap("Preview original"); find("Original media preview")
+            (out / "exact-original.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            tap("Send compatible copy")
+            _, copied_digest, copied_source = row("invented-red (compatible).jpg", "confirming")
+            row("invented-red.png", "failed")
+            assert copied_digest != red_digest and copied_source.startswith("android-compatible:" + red_id + ":")
+            recovery_fixture["delivered"] = True
+            find("Compatible copy delivered", timeout=40)
+            row("invented-red (compatible).jpg", "sent")
+            retained_id, retained_digest, _ = row("invented-red.png", "recovered")
+            assert (retained_id, retained_digest) == (red_id, red_digest)
+            assert adb("shell", "run-as", PACKAGE, "cat", "no_backup/uploads/" + retained_id + ".original") == red
+            row("invented-missing.png", "failed")
+            assert adb("shell", "content", "read", "--uri", "content://" + PROBE + ".fixtures/invented-red.png") == red
+            passed("filename-exact-preview-compatible-delivery-preserves-original")
+            tap("Review failed uploads")
+            write("android.widget.EditText", "invented-missing", attribute="class")
+            adb("shell", "input", "keyevent", "4"); tap("invented-missing.png"); tap("Preview original")
+            find("The original is unavailable or has changed.")
+            row("invented-missing.png", "failed")
+            assert len([r for r in requests if r.get("kind") == "ingest" and "(compatible)" in r["filename"]]) == 1
+            passed("missing-original-stays-failed-without-conversion")
+        elif args.scenario == "catalogue":
+            # "Add an app" is HMC's own page (docs/architecture.md): no native list, no write from here.
+            def heading():
+                a = re.findall(r"-?\d+", find("Invented App Store").get("bounds")); return int(a[3]) - int(a[1])
+            scale = adb("shell", "settings", "get", "system", "font_scale").decode().strip()
+            try:
+                adb("shell", "settings", "put", "system", "font_scale", "1.0")
+                launch()
+                write("Username", "alice"); write("Passphrase", "alice-pass")
+                adb("shell", "input", "keyevent", "4"); tap("Sign in")
+                find("Refresh apps"); tap("Add an app"); normal = heading()
+                (out / "catalogue.png").write_bytes(adb("exec-out", "screencap", "-p"))
+                adb("shell", "input", "keyevent", "4"); find("Refresh apps")
+                pages = [row for row in requests if row["kind"] == "catalogueWeb"]
+                assert [row["path"] for row in pages] == ["/_hmc/registry/catalogue"], pages
+                assert all(row["accessCookie"] and not row["refreshCookie"] for row in pages), pages
+                passed("add-an-app-opens-hmc-app-store-and-back-to-home")
+                adb("shell", "settings", "put", "system", "font_scale", "1.5"); time.sleep(2)
+                find("Refresh apps"); tap("Add an app"); large = heading()
+                (out / "catalogue-large.png").write_bytes(adb("exec-out", "screencap", "-p"))
+                assert large > normal * 1.3, (normal, large)
+                passed("hmc-pages-follow-the-phones-text-size")
+            finally:
+                adb("shell", "settings", "put", "system", "font_scale", scale if scale not in ("", "null") else "1.0")
+        elif args.scenario == "style":
+            # One flat colour per style: sketchy blue, brushy red (hmdroid#103).
+            def ink(style, name):
+                left, top, right, _ = map(int, re.findall(r"-?\d+", find("HMdemo").get("bounds")))
+                density = int(re.findall(r"\d+", adb("shell", "wm", "density").decode())[-1]) / 160
+                for _ in range(20):
+                    raw = adb("exec-out", "screencap"); width, height = struct.unpack("<II", raw[:8])
+                    base = len(raw) - width * height * 4
+                    at = base + (int(top + 44 * density) * width + (left + right) // 2) * 4
+                    red, blue = raw[at], raw[at + 2]
+                    if (red > 180 and blue < 90) if style == "brushy" else (blue > 180 and red < 90): break
+                    time.sleep(.5)
+                else: raise AssertionError((style, red, blue))
+                (out / name).write_bytes(adb("exec-out", "screencap", "-p"))
+            launch()
+            write("Username", "bob"); write("Passphrase", "bob-pass")
+            adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Refresh apps"); ink("sketchy", "style-sketchy.png")
+            tap("Account menu"); find("Style"); find("Sketchy")
+            (out / "style-menu.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            tap("Brushy"); ink("brushy", "style-brushy.png")
+            passed("style-redraws-the-tiles-at-once")
+            tap("Refresh apps"); time.sleep(2); ink("brushy", "style-refreshed.png")
+            passed("a-refresh-keeps-the-pictures")
+            faults["refuseStyle"] = True
+            tap("Account menu"); tap("Sketchy"); find("The style was not changed."); ink("brushy", "style-refused.png")
+            assert [r["body"] for r in requests if r["kind"] == "styleWrite"] == [{"style": "brushy"}, {"style": "sketchy"}]
+            passed("a-refusal-keeps-the-style-and-says-so")
+        elif args.scenario == "release":
+            # Exercise the distributed binary through ordinary UI; no debug fixture injection or run-as.
+            launch(); find("Username"); find("Version " + (ROOT / "VERSION").read_text().strip())
+            info = adb("shell", "dumpsys", "package", PACKAGE).decode()
+            assert "DEBUGGABLE" not in info
+            write("HMC address", origin); write("Username", "alice"); write("Passphrase", "alice-pass")
+            adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Uploads off"); find("HMdemo")
+            passed("release-signed-native-sign-in-launcher")
+            tap("HMdemo"); find("App menu"); scroll_to("First note"); tap("First note"); scroll_to("Edit"); find("Edit")
+            tap("Back"); passed("release-native-declared-list-detail-and-back")
+            tap("App menu"); tap("Open on the web"); find("Fixture page one"); find("Cookie hidden"); find("Refresh blocked")
+            tap("Page two"); find("Fixture page two"); adb("shell", "input", "keyevent", "4"); find("Fixture page one")
+            tap("Home"); find("Uploads off"); passed("release-mounted-session-back-home")
+            data = b"Invented signed release upload\n"
+            adb("shell", "content", "write", "--uri", "content://" + PROBE + ".fixtures/release.txt", input=data)
+            adb("shell", "am", "start", "-W", "-n", PROBE + "/.ShareFixture", "-d", "content://" + PROBE + ".fixtures/release.txt")
+            find("Send reviewed files")
+            assert not any(r.get("kind") == "ingest" for r in requests)
+            (out / "share-review.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            tap("Send reviewed files"); find("Home"); scroll_to("Sent to HMC")
+            uploaded = [r for r in requests if r.get("kind") == "ingest"]
+            assert len(uploaded) == 1 and uploaded[0]["sha256"] == hashlib.sha256(data).hexdigest()
+            assert uploaded[0]["bytes"] == len(data) and uploaded[0]["user"] == "alice" and not uploaded[0]["cookie"]
+            assert uploaded[0]["source"].startswith("android-share:")
+            passed("release-reviewed-share-exact-original-and-visible-delivery")
+            tap("Home"); find("HMdemo")
+            for mode in ["no", "yes"]:
+                adb("shell", "cmd", "uimode", "night", mode); time.sleep(2); find("HMdemo")
+                (out / ("home-" + ("dark" if mode == "yes" else "light") + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
+            adb("shell", "settings", "put", "system", "font_scale", "2.0"); time.sleep(2); find("HMdemo"); find("Account menu")
+            (out / "home-large.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            passed("release-themes-and-large-text-controls")
+            adb("shell", "am", "force-stop", PACKAGE); launch(); find("HMdemo")
+            passed("release-process-restart-encrypted-session")
+            tap("Sign out"); find("Username"); passed("release-native-logout")
+            web = [x for x in requests if x["kind"] == "web"]
+            assert web and all(x["authenticated"] and x["accessCookie"] and not x["refreshCookie"] for x in web)
+            assert not any(x["kind"] == "foreign" for x in requests)
+            passed("release-cookie-and-origin-boundary")
+        else:
+            launch(); find("Username"); find("Hold to show passphrase")
+            write("Username", "alice"); write("Passphrase", "wrong")
+            button = find("Hold to show passphrase"); bounds = list(map(int, re.findall(r"\d+", button.get("bounds"))))
+            x, y = (bounds[0]+bounds[2])//2, (bounds[1]+bounds[3])//2
+            held = subprocess.Popen([str(adb_path), "-s", args.serial, "shell", "input", "swipe", str(x), str(y), str(x), str(y), "9000"], stdout=subprocess.DEVNULL)
+            find("Release to hide passphrase", timeout=6)
+            held.wait(timeout=15); find("Hold to show passphrase")
+            assert find("Passphrase").get("text") != "wrong"
+            moved = subprocess.Popen([str(adb_path), "-s", args.serial, "shell", "input", "swipe", str(x), str(y), "100", "200", "8000"], stdout=subprocess.DEVNULL)
+            time.sleep(2); find("Hold to show passphrase", timeout=5); moved.wait(timeout=15)
+            passed("momentary-reveal-native-press-release-cancel")
+            adb("shell", "input", "keyevent", "4"); tap("Sign in")
+            find("Wrong username or passphrase, or session expired.")
+            write("Passphrase", "alice-pass"); adb("shell", "input", "keyevent", "4"); tap("Sign in")
+            find("Uploads off"); find("HMdemo"); passed("native-sign-in-retry-launcher")
+            adb("shell", "cmd", "uimode", "night", "no")
+            tap("Settings menu")
+            for name, path in hmc_pages.items():
+                tap(name)
+                find(name + " settings fixture"); find("Rendered theme: light rgb(255, 255, 255)")
+                if name == "Settings":
+                    (out / "settings-light.png").write_bytes(adb("exec-out", "screencap", "-p"))
+                    adb("shell", "cmd", "uimode", "night", "yes")
+                    find("Rendered theme: dark rgb(20, 20, 20)")
+                    time.sleep(.7) # The page reports its theme before the frame is drawn.
+                    (out / "settings-dark.png").write_bytes(adb("exec-out", "screencap", "-p"))
+                    adb("shell", "cmd", "uimode", "night", "no")
+                    find("Rendered theme: light rgb(255, 255, 255)")
+                adb("shell", "input", "keyevent", "4")
+                find("People")
+            pages = [r for r in requests if r["kind"] == "settingsPage"]
+            assert [r["path"] for r in pages] == list(hmc_pages.values()), pages
+            assert all(r["accessCookie"] and not r["refreshCookie"] for r in pages)
+            (out / "settings-menu.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            adb("shell", "input", "keyevent", "4"); find("Refresh apps")
+            passed("cog-opens-four-hmc-web-routes-and-back")
+            tap("Account menu"); tap("Account"); find("Invented account page"); adb("shell", "input", "keyevent", "4"); find("Refresh apps")
+            tap("Uploads off"); scroll_to("Receipts"); tap("Receipts"); tap("Routing Activity"); find("Invented activity page")
+            adb("shell", "input", "keyevent", "4"); find("Routing Activity"); tap("HMC home"); find("Refresh apps")
+            passed("account-and-routing-activity-open-the-persons-own-pages")
+            passed("hmc-web-appearance-follows-live-device-theme-without-reload")
+            blobs = adb("shell", "run-as", PACKAGE, "sh", "-c", "'cat no_backup/sessions/*.refresh'")
+            assert blobs and not any(token.encode() in blobs for token in issued) and b"alice-pass" not in blobs
+            passed("keystore-encrypted-refresh")
+            demo_web(); find("Fixture page one"); find("Cookie hidden"); find("Refresh blocked"); passed("mounted-cookie-native-user-agent")
+            scroll_to("Palette settings"); tap("Palette settings"); find("Mounted palette: light")
+            adb("shell", "cmd", "uimode", "night", "yes"); find("Mounted palette: dark")
+            tap("Enable Tron"); find("Mounted palette: tron")
+            adb("shell", "cmd", "uimode", "night", "no")
+            time.sleep(1); find("Mounted palette: tron")
+            tap("Use Auto"); find("Mounted palette: light")
+            adb("shell", "input", "keyevent", "4"); find("Fixture page one")
+            passed("mounted-app-auto-and-explicit-tron-follow-the-shared-theme-contract")
+            tap("Page two"); find("Fixture page two"); adb("shell", "input", "keyevent", "4"); find("Fixture page one"); passed("android-back-history")
+            tap("Ask confirmation"); find("Fixture confirm"); tap("OK"); find("Confirmed")
+            tap("Ask prompt"); find("Fixture prompt"); write("draft", "review"); tap("OK"); find("Prompt review"); passed("native-js-dialogs")
+            tap("New window"); find("Fixture page two"); adb("shell", "input", "keyevent", "4"); find("Fixture page one"); passed("new-window-native-navigation")
+            before = sum(x["kind"] == "post" and x["path"].endswith("/refresh") for x in requests)
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                if sum(x["kind"] == "post" and x["path"].endswith("/refresh") for x in requests) > before: break
+                time.sleep(.5)
+            else: raise AssertionError("native cookie renewal did not run")
+            tap("Retry page"); find("Fixture page one"); passed("native-renewal-before-cookie-expiry")
+            tap("Download fixture")
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                names = adb("shell", "run-as", PACKAGE, "find", "cache/private", "-type", "f", check=False).decode().split()
+                if names: break
+                time.sleep(.5)
+            assert len(names) == 1
+            data = adb("shell", "run-as", PACKAGE, "cat", names[0])
+            assert hashlib.sha256(data).digest() == hashlib.sha256(b"Invented launcher download\n").digest()
+            passed("native-authenticated-download-exact-bytes")
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                resumed = [line for line in adb("shell", "dumpsys", "activity", "activities").decode().splitlines() if "ResumedActivity" in line]
+                if any("ChooserActivity" in line or "ResolverActivity" in line for line in resumed): break
+                time.sleep(.3)
+            else: raise AssertionError("native file chooser was not presented")
+            tree() # Wait for its real controls before dismissing; the file write precedes presentation.
+            adb("shell", "input", "keyevent", "4"); launch(); find("Home")
+            tap("External redirect"); find("This page is outside HMC. Open it in your browser.")
+            assert not any(x["kind"] == "foreign" for x in requests); passed("foreign-subresource-and-navigation-refusal")
+            tap("Open in browser")
+            time.sleep(2)
+            activity = adb("shell", "dumpsys", "activity", "activities").decode()
+            resumed = [line for line in activity.splitlines() if "ResumedActivity" in line]
+            assert any("com.android.chrome" in line or "ResolverActivity" in line for line in resumed), "external browser was not dispatched"
+            assert all(not x["cookie"] and not x["bearer"] for x in requests if x["kind"] == "foreign")
+            passed("external-browser-dispatch")
+            launch(); find("Home"); tap("Home"); find("Uploads off")
+            original = adb("shell", "run-as", PACKAGE, "sh", "-c", "'cat no_backup/sessions/*.refresh'")
+            faults["refresh500"] = True
+            adb("shell", "am", "force-stop", PACKAGE); launch(); find("HMdemo"); find("Account menu")
+            tap("HMC needs attention"); find("Connection: Not OK")
+            (out / "home-carried-restart.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            adb("shell", "input", "keyevent", "4")
+            assert original == adb("shell", "run-as", PACKAGE, "sh", "-c", "'cat no_backup/sessions/*.refresh'")
+            passed("transient-refresh-keeps-encrypted-session")
+            faults["refresh500"] = False
+            mock.HMC_ATTENTION.clear()
+            tap("Refresh apps"); find("HMdemo")
+            tap("HMC needs attention"); find("Connection: OK")
+            adb("shell", "input", "keyevent", "4")
+            assert original != adb("shell", "run-as", PACKAGE, "sh", "-c", "'cat no_backup/sessions/*.refresh'")
+            passed("process-restart-native-refresh")
+            app_tile = find("HMdemo")
+            initial_bounds = app_tile.get("bounds")
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", initial_bounds))
+            find("Waiting in your apps: 2")
+            mock.DEMO_BADGE["alice"] = ["a1", "a2", "a3"]
+            held_apps = threading.Event()
+            faults["holdApps"] = held_apps
+            applications = lambda: sum(r == {"kind": "homeRead", "path": "/_hmc/api/apps"} for r in requests)
+            prior = applications()
+            try:
+                x, y = (x1+x2)//2, (y1+y2)//2
+                adb("shell", "input", "swipe", str(x), str(y), str(x), str(y+325), "350")
+                deadline = time.monotonic() + 6
+                while applications() == prior and time.monotonic() < deadline: time.sleep(.05)
+                assert applications() == prior + 1, "Pull did not start one Home refresh"
+                tap("Refresh apps", stable=False)
+                assert find("HMdemo").get("bounds") == initial_bounds
+                assert applications() == prior + 1
+            finally:
+                faults.pop("holdApps", None)
+                held_apps.set()
+            find("Waiting in your apps: 3")
+            assert applications() == prior + 1
+            mock.TEST["badge_fail"] = True
+            adb("shell", "input", "keyevent", "3")
+            launch(); find("Waiting in your apps: 3 · count not current")
+            for scale in ["1.0", "2.0"]:
+                adb("shell", "settings", "put", "system", "font_scale", scale)
+                for mode in ["no", "yes"]:
+                    adb("shell", "cmd", "uimode", "night", mode); time.sleep(1.5)
+                    shown = [n.get("text") for n in tree().iter("node") if (n.get("text") or "").startswith("Waiting in your apps")]
+                    assert shown == ["Waiting in your apps: 3 · count not current"], shown
+                    find("HMdemo")
+                    (out / ("home-stale-" + scale[0] + "x-" + ("dark" if mode == "yes" else "light") + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
+            adb("shell", "settings", "put", "system", "font_scale", "1.0"); adb("shell", "cmd", "uimode", "night", "no"); time.sleep(1.5)
+            passed("home-total-is-labelled-once-in-both-themes-and-two-text-sizes")
+            mock.TEST["badge_fail"] = False
+            tap("Refresh apps"); find("Waiting in your apps: 3")
+            passed("home-refresh-coalesces-with-stable-tiles-and-server-counts")
+            tap("Sign out"); find("Username")
+            remains = adb("shell", "run-as", PACKAGE, "ls", "no_backup/sessions")
+            assert not remains.strip(); passed("logout-clears-native-credential")
+            write("Username", "bob"); write("Passphrase", "bob-pass"); adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Uploads off")
+            assert not any(n.get("content-desc") == "Settings menu" for n in tree().iter("node"))
+            demo_web(); find("Storage scoped"); assert not any(n.get("text") == "Storage leaked" for n in tree().iter("node"))
+            passed("logout-clears-browser-storage-before-next-account")
+            tap("Home"); mock.REFRESH.clear()
+            adb("shell", "am", "force-stop", PACKAGE); launch(); find("Username")
+            assert not adb("shell", "run-as", PACKAGE, "ls", "no_backup/sessions").strip()
+            passed("refused-refresh-clears-encrypted-session")
+            write("Username", "alice"); write("Passphrase", "alice-pass"); adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Uploads off")
+            adb("shell", "am", "force-stop", PACKAGE)
+            name = adb("shell", "run-as", PACKAGE, "ls", "no_backup/sessions").decode().strip()
+            sealed = adb("shell", "run-as", PACKAGE, "cat", "no_backup/sessions/" + name)
+            damaged = bytearray(sealed); damaged[-1] ^= 1
+            (out / "damaged.bin").write_bytes(damaged)
+            adb("push", str(out / "damaged.bin"), "/data/local/tmp/hmdroid-damaged.bin")
+            adb("shell", "run-as", PACKAGE, "cp", "/data/local/tmp/hmdroid-damaged.bin", "no_backup/sessions/" + name)
+            launch(); find("Credential storage is unavailable. Sign in again or forget this session."); find("Forget unreadable session")
+            passed("corrupt-keystore-record-refused")
+            tap("Forget unreadable session"); find("Username")
+            assert not adb("shell", "run-as", PACKAGE, "ls", "no_backup/sessions").strip()
+            passed("explicit-unreadable-session-recovery")
+            adb("shell", "am", "force-stop", PACKAGE)
+            target = outside + "/"
+            other_name = hashlib.sha256(target.encode()).hexdigest() + ".refresh"
+            (out / "sealed.bin").write_bytes(sealed)
+            (out / "connection.xml").write_text('<map><string name="origin">' + target + '</string></map>')
+            adb("push", str(out / "sealed.bin"), "/data/local/tmp/hmdroid-sealed.bin")
+            adb("push", str(out / "connection.xml"), "/data/local/tmp/hmdroid-connection.xml")
+            adb("shell", "run-as", PACKAGE, "cp", "/data/local/tmp/hmdroid-sealed.bin", "no_backup/sessions/" + other_name)
+            adb("shell", "run-as", PACKAGE, "cp", "/data/local/tmp/hmdroid-connection.xml", "shared_prefs/connection.xml")
+            before_foreign = len([x for x in requests if x["kind"] == "foreign"])
+            launch(); find("Credential storage is unavailable. Sign in again or forget this session.")
+            assert len([x for x in requests if x["kind"] == "foreign"]) == before_foreign
+            passed("encrypted-refresh-origin-binding")
+            web = [x for x in requests if x["kind"] == "web"]
+            assert web and all(not x["refreshCookie"] and x["authenticated"] for x in web)
+            assert all(x["nativeUA"] for x in web if x["path"] != "/demo/download")
+            refresh = [x for x in requests if x["kind"] == "post" and x["path"].endswith("/refresh")]
+            assert refresh and all(x["refreshBody"] and not x["cookie"] for x in refresh)
+            passed("one-native-refresh-owner-no-web-refresh-token")
+    except (Exception, KeyboardInterrupt) as failure:
+        result = 1
+        (out / "failure.txt").write_text(traceback.format_exc())
+        print(type(failure).__name__ + ": " + str(failure), file=sys.stderr)
+        with contextlib.suppress(Exception): (out / "window.xml").write_bytes(ET.tostring(tree()))
+        with contextlib.suppress(Exception): (out / "failure.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    finally:
+        adb("shell", "am", "force-stop", PACKAGE, check=False)
+        if args.scenario in ["uploads", "albums", "device-delete", "sync-board", "corrections"]: adb("shell", "content", "call", "--uri", "content://"+PROBE+".fixtures", "--method", "clearImages", check=False)
+        adb("shell", "am", "force-stop", PROBE, check=False)
+        if probe_process is not None:
+            with contextlib.suppress(subprocess.TimeoutExpired): probe_process.wait(timeout=5)
+            if probe_process.poll() is None: probe_process.terminate()
+        probe_log.close()
+        adb("uninstall", PROBE, check=False)
+        if args.scenario in ["launcher", "release", "uploads", "native-views", "attention", "gallery", "trip", "offline", "scan", "albums", "catalogue", "recovery", "device-delete", "receipts", "recovery-link", "sync-board", "corrections", "news", "follow", "archive", "widgets", "calendar", "cards", "finance", "style", "storage"]:
+            if original_font == "null":
+                adb("shell", "settings", "delete", "system", "font_scale", check=False)
+            else:
+                adb("shell", "settings", "put", "system", "font_scale", original_font, check=False)
+            adb("shell", "cmd", "uimode", "night", original_theme, check=False)
+        if args.scenario == "native-views":
+            if original_clock == "null": adb("shell", "settings", "delete", "system", "time_12_24", check=False)
+            else: adb("shell", "settings", "put", "system", "time_12_24", original_clock, check=False)
+        if args.scenario in ["offline", "storage"]: server = offline_fixture.get("server", server)
+        for item in [server, foreign]:
+            item.shutdown(); item.server_close(); adb("reverse", "--remove", "tcp:" + str(item.server_port), check=False)
+        report = {"revision": revision, "finalRevision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+            "dirty": initially_dirty or bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip()),
+            "scenario": args.scenario, "tripSubset": args.trip_only, "serial": args.serial, "api": adb("shell", "getprop", "ro.build.version.sdk").decode().strip(),
+            "probeAPKHash": probe_sha, "hierarchyDriver": "persistent-android-UiAutomation",
+            "apkSHA256": apk_sha, "finalApkSHA256": hashlib.sha256(apk.read_bytes()).hexdigest(), "cases": cases, "requests": requests,
+            "runtimePassed": result == 0, "passed": result == 0 and not subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip()}
+        required_counts = {"launcher": 26, "release": 8, "uploads": 19, "native-views": 26, "attention": 11, "gallery": 19, "trip": 16, "offline": 24, "scan": 8, "albums": 8, "catalogue": 2, "recovery": 2, "device-delete": 2, "receipts": 2, "recovery-link": 2, "sync-board": 8, "corrections": 8, "news": 5, "follow": 6, "archive": 9, "widgets": 7, "calendar": 13, "cards": 9, "finance": 9, "style": 3, "storage": 8}
+        report["requiredCaseCount"] = required_counts[args.scenario]
+        report["passed"] = report["runtimePassed"] and args.trip_only is None and not args.profile_only and not any(r.get("kind") == "fixtureError" for r in requests) and len(cases) == report["requiredCaseCount"] and all(v == "passed" for v in cases.values()) and not report["dirty"] and report["revision"] == report["finalRevision"] and report["apkSHA256"] == report["finalApkSHA256"]
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        print(json.dumps({k:report[k] for k in ["revision", "dirty", "cases", "passed"]}))
+    return 0 if report["passed"] else 1
+
+if __name__ == "__main__": raise SystemExit(main())

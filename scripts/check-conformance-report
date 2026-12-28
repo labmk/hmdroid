@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""A passing Gradle run must account for every case of the immutable manifest."""
+import json
+from pathlib import Path
+import sys
+
+root = Path(__file__).resolve().parent.parent
+pin, = (root / 'contract').glob('*/PIN')
+manifest = json.loads((pin.parent / 'sdk-cases.json').read_text())
+report_path = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'sdk/build/reports/sdk-conformance.json'
+try:
+    report = json.loads(report_path.read_text())
+    expected = [case['id'] for case in manifest['cases']]
+    rows = report['cases']
+    actual = [row['id'] for row in rows]
+    if actual != expected:
+        raise ValueError('case identity/order differs from pinned manifest')
+    if report['hmkit_sha'] != pin.read_text().split()[2] or report['format'] != manifest['format']:
+        raise ValueError('report provenance differs from PIN')
+    for state in ('passed', 'failed', 'skipped', 'not-run'):
+        if report[state] != sum(row['status'] == state for row in rows):
+            raise ValueError('inconsistent totals')
+    if any(row['status'] != 'passed' for row in rows):
+        raise ValueError('required case failed, skipped or not run')
+except (OSError, ValueError, KeyError, TypeError):
+    # Do not echo malformed reports: a runner must never expose credentials.
+    sys.exit('SDK conformance report missing, invalid or incomplete')
+print(f"SDK conformance {report['format']} hmkit {report['hmkit_sha']}")
+for row in rows:
+    print(f"  {row['id']}: passed")
+print(f"SDK conformance: {report['passed']} passed, 0 failed, 0 skipped, 0 not-run")

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- German covers the card scan only: HMCards promises German and English, the rest of the app has English and Russian. -->
+    <issue id="MissingTranslation"><ignore regexp="is not translated in &quot;de&quot; \(German\)$" /></issue>
+</lint>

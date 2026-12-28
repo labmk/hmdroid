@@ -1,0 +1,18 @@
+#!/bin/sh
+# scripts/web-settings-check: settings, administration and menus are HMC's web pages. The app opens
+# them and holds no second copy: the two drift apart. This fails when a source
+# calls the routes a native copy would need, or names the menu contract.
+#
+# Allowed: `system/update` (the update Attention offers) and `ops/apps/<app>/...` (the same, for an app).
+set -eu
+cd "$(dirname "$0")/.."
+bad=$(grep -rnE --include='*.kt' \
+  -e '(get|write|api)\((method *= *)?("[A-Z]+", *)?(path *= *)?"(menu|registry|people|links|tvs|audit|files|web-access|tasks|settings|api-tokens|system|ops/catalogue)["/?$]' \
+  -e 'hm-menu/' \
+  sdk/src/main app/src/main | grep -vF '"POST", "system/update"' || true)
+if [ -n "$bad" ]; then
+  echo "a settings page of HMC is rebuilt in the app; open the web page instead (docs/architecture.md):" >&2
+  echo "$bad" >&2
+  exit 1
+fi
+echo "settings are web pages only"

@@ -1,0 +1,11 @@
+{
+  "hmtrip": {
+    "path": "app/views.py",
+    "blob": "5bbc1c0938ac92a71f2f17a8b6dc850811d2068b"
+  },
+  "hmtree": {
+    "path": "backend/views.py",
+    "blob": "dcae9e76bf6eebacb29a0806a02929766c48eccf"
+  },
+  "content": "Static declarations only, extracted from source without importing application code; no person data or live item values."
+}

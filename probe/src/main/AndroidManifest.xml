@@ -1,0 +1,23 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries><package android:name="com.arzumani.hmdroid" /></queries>
+    <application android:label="HMdroid emulator probe" android:allowBackup="false">
+        <activity android:name=".FileViewer" android:label="HMdroid file probe" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="text/calendar" />
+                <data android:mimeType="application/vnd.apple.pkpass" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ShareFixture" android:exported="true" />
+        <activity android:name=".ScanFixture" android:exported="true" />
+        <activity android:name=".WidgetHost" android:label="HMdroid widget host" android:exported="true" android:launchMode="singleTask" />
+        <provider android:name=".FixtureDocuments" android:authorities="com.arzumani.hmdroid.probe.documents" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
+        </provider>
+        <provider android:name=".FixtureFiles" android:authorities="com.arzumani.hmdroid.probe.fixtures" android:exported="true" android:grantUriPermissions="true" />
+    </application>
+    <instrumentation android:name=".HierarchyProbe" android:targetPackage="com.arzumani.hmdroid.probe" />
+</manifest>

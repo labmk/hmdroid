@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+kit=${HMKIT:-../hmkit}
+export HMKIT="$kit"
+scripts/web-settings-check
+mkdir -p .build
+out=$(mktemp -d "$PWD/.build/hmkit-XXXXXXXX")
+trap 'rm -rf "$out"' EXIT HUP INT TERM
+python3 scripts/verify-pin "$out"
+python3 "$out/tools/sdk-cases" check
+rm -f sdk/build/reports/sdk-conformance.json
+result=0
+HMKIT_DIR="$out" ./gradlew --no-daemon check "$@" || result=$?
+python3 scripts/check-conformance-report || result=1
+exit "$result"

@@ -1,0 +1,4 @@
+HMTrip category vectors, copied unchanged from HMobile Assets.xcassets/Trip-*.imageset.
+HMTrip source reference: f27c15999089e3ffebca61da374fbf0e3ee488fb, app/ui.py.
+Material Symbols paths are Apache-2.0 licensed by Google.
+https://github.com/google/material-design-icons/blob/master/LICENSE

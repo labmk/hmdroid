@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Build and qualify a release APK with the durable Mac signing identity, never the debug key."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVICE = "hmdroid-release-signing"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    def git(*arguments):
+        return subprocess.check_output(["git", *arguments], cwd=ROOT, text=True).strip()
+    if git("status", "--porcelain"):
+        parser.error("commit task changes before packaging; source must be clean")
+    revision = git("rev-parse", "HEAD")
+    version = (ROOT / "VERSION").read_text().strip()
+    store = Path.home() / "Library/Application Support/HMdroid/release.p12"
+    if not store.is_file() or stat.S_IMODE(store.stat().st_mode) & 0o077:
+        parser.error("release identity missing or readable by other users; see docs/development.md")
+    secret = subprocess.run(["security", "find-generic-password", "-s", SERVICE, "-w"],
+                            capture_output=True, text=True)
+    if secret.returncode or not secret.stdout.strip():
+        parser.error("release password unavailable from Mac Keychain")
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    env = dict(os.environ, HMDROID_SIGNING_STORE=str(store), HMDROID_SIGNING_PASSWORD=secret.stdout.strip())
+    with (out / "build.log").open("w") as log:
+        subprocess.run([str(ROOT / "gradlew"), "--no-daemon", ":app:assembleRelease"], cwd=ROOT,
+                       env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    del env["HMDROID_SIGNING_PASSWORD"]
+    del secret
+    sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
+    build_tools = sdk / "build-tools/36.0.0"
+    apk = out / ("HMC-" + version + ".apk")
+    apk.write_bytes((ROOT / "app/build/outputs/apk/release/app-release.apk").read_bytes())
+    verify = subprocess.check_output([str(build_tools / "apksigner"), "verify", "--verbose", "--print-certs", str(apk)], text=True)
+    (out / "signature.txt").write_text(verify)
+    cert = re.search(r"Signer #1 certificate SHA-256 digest: ([0-9a-f]+)", verify).group(1)
+    badging = subprocess.check_output([str(build_tools / "aapt2"), "dump", "badging", str(apk)], text=True)
+    package = re.search(r"package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging)
+    assert package and package.group(1) == "com.arzumani.hmdroid" and package.group(3) == version
+    assert "application-debuggable" not in badging
+    media_permissions = re.findall(r"uses-permission: name='(android.permission.READ_MEDIA[^']*)'", badging)
+    assert set(media_permissions) == {"android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO", "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"}
+    assert "android.permission.ACCESS_MEDIA_LOCATION" in badging
+    digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+    metadata = {"revision": revision, "version": version, "versionCode": int(package.group(2)),
+                "package": package.group(1), "minSdk": int(re.search(r"(?:minSdkVersion|sdkVersion):'(\d+)'", badging).group(1)),
+                "targetSdk": int(re.search(r"targetSdkVersion:'(\d+)'", badging).group(1)),
+                "debuggable": False, "mediaPermissions": sorted(media_permissions), "originalMediaMetadata": True, "apk": apk.name, "size": apk.stat().st_size, "sha256": digest,
+                "certificateSHA256": cert, "contractPin": next((ROOT / "contract").glob("*/PIN")).read_text().strip()}
+    assert not git("status", "--porcelain") and git("rev-parse", "HEAD") == revision
+    (out / "SHA256SUMS").write_text(digest + "  " + apk.name + "\n")
+    (out / "release.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    print(json.dumps(metadata))
+
+
+if __name__ == "__main__":
+    main()

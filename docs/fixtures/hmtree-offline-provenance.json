@@ -1,0 +1,7 @@
+{
+  "source": "github.com/labmk/hmtree backend/views.py on main",
+  "sourceBlob": "83c0771df6bd1cb71a6d9b233202b3f2d2c36e3c",
+  "fixture": "hmtree-offline-views.json",
+  "extraction": "VIEWS constant with the module's public route/form constants, tools.SOCIAL and stage.MAX_BYTES; no server imports or account data",
+  "purpose": "Invented offline emulator fixture including public tree membership and families"
+}

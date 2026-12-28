@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kept off the lock screen: a card can hold amounts and appointments. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/glance_default_loading_layout" android:description="@string/widget_photo_description"
+    android:configure="com.arzumani.hmdroid.WidgetSourceActivity" android:widgetFeatures="reconfigurable|configuration_optional"
+    android:minWidth="110dp" android:minHeight="110dp" android:minResizeWidth="110dp" android:minResizeHeight="50dp" android:targetCellWidth="2" android:targetCellHeight="2"
+    android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen|not_keyguard" android:updatePeriodMillis="0" />

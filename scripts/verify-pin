@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Reject drift and extract an immutable mock for this run; never use kit HEAD."""
+import os
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parent.parent
+kit = Path(os.environ.get("HMKIT", root.parent / "hmkit")).resolve()
+pins = list((root / "contract").glob("*/PIN"))
+if len(pins) != 1:
+    sys.exit("Expected exactly one contract PIN")
+pin = pins[0]
+name, version, sha = pin.read_text().split()
+if name != "hmkit" or len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
+    sys.exit("Invalid hmkit PIN")
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(kit), *args])
+
+try:
+    if git("show", f"{sha}:VERSION").decode().strip() != version:
+        sys.exit("PIN version does not match pinned hmkit VERSION")
+    expected = set(git("ls-tree", "--name-only", f"{sha}:contract").decode().splitlines())
+    actual = {p.name for p in pin.parent.iterdir() if p.name != "PIN"}
+    if actual != expected:
+        sys.exit("Vendored contract file set differs from pinned hmkit")
+    for filename in expected:
+        if (pin.parent / filename).read_bytes() != git("show", f"{sha}:contract/{filename}"):
+            sys.exit(f"Contract drift: {filename}")
+    if (root / "app/src/main/assets/hm-icons.json").read_bytes() != git("show", f"{sha}:ui/icons.json"):
+        sys.exit("Shared icon drift")
+    if (root / "design/tokens.css").read_bytes() != git("show", f"{sha}:design/tokens.css"):
+        sys.exit("Design token drift")
+except subprocess.CalledProcessError:
+    sys.exit("Pinned hmkit commit unavailable; fetch the sibling checkout and retry")
+
+map_pin = json.loads((root / "design/map-data.json").read_text())
+if hashlib.sha256((root / "app/src/main/assets/ne-land.json").read_bytes()).hexdigest() != map_pin["sha256"]:
+    sys.exit("Map data drift")
+out = Path(sys.argv[1]).resolve()
+archive = subprocess.Popen(["git", "-C", str(kit), "archive", sha], stdout=subprocess.PIPE)
+extract = subprocess.run(["tar", "-x", "-C", str(out)], stdin=archive.stdout)
+archive.stdout.close()
+if archive.wait() != 0 or extract.returncode != 0:
+    sys.exit("Cannot extract pinned hmkit")
+if not (out / "tools/mock-hmc").is_file():
+    sys.exit("Pinned mock-hmc missing")
+print(f"contract {pin.parent.name}: hmkit {version} {sha}", flush=True)

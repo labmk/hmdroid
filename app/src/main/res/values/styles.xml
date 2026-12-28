@@ -1,0 +1,4 @@
+<resources><style name="HmcTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+    <item name="android:colorAccent">#c43417</item>
+    <item name="android:windowLightStatusBar">true</item>
+</style></resources>

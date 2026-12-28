@@ -1,0 +1,1086 @@
+{
+  "schema": "hm-views/1",
+  "entities": [
+    {
+      "kind": "person",
+      "title": {
+        "en": "People",
+        "ru": "Люди",
+        "hy": "Մարդիկ"
+      },
+      "icon": "people",
+      "list": {
+        "path": "api/hm/people",
+        "page": "cursor",
+        "search": true,
+        "filters": [
+          {
+            "key": "tree",
+            "path": "api/hm/trees",
+            "of": "tree",
+            "label": {
+              "en": "Trees",
+              "ru": "Деревья",
+              "hy": "Ծառեր"
+            },
+            "create": {
+              "label": {
+                "en": "Create a tree",
+                "ru": "Создать дерево",
+                "hy": "Ստեղծել ծառ"
+              },
+              "form": [
+                {
+                  "key": "name",
+                  "type": "string",
+                  "label": "Name"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "detail": {
+        "path": "api/hm/people/{id}"
+      },
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "role": "title",
+          "label": {
+            "en": "Name",
+            "ru": "Имя"
+          }
+        },
+        {
+          "key": "life",
+          "type": "text",
+          "role": "subtitle",
+          "label": {
+            "en": "Life",
+            "ru": "Годы жизни"
+          }
+        },
+        {
+          "key": "photo",
+          "type": "image",
+          "role": "thumb",
+          "label": {
+            "en": "Photo",
+            "ru": "Фото"
+          }
+        },
+        {
+          "key": "born",
+          "type": "date",
+          "role": "date",
+          "label": {
+            "en": "Born",
+            "ru": "Родился"
+          }
+        },
+        {
+          "key": "died",
+          "type": "date",
+          "label": {
+            "en": "Died",
+            "ru": "Умер"
+          }
+        },
+        {
+          "key": "at",
+          "type": "geo",
+          "role": "geo",
+          "label": {
+            "en": "Place",
+            "ru": "Место"
+          }
+        },
+        {
+          "key": "sex",
+          "type": "enum",
+          "choices": [
+            "M",
+            "F",
+            "U"
+          ],
+          "label": {
+            "en": "Sex",
+            "ru": "Пол"
+          }
+        },
+        {
+          "key": "given",
+          "type": "text",
+          "label": {
+            "en": "Given name",
+            "ru": "Имя"
+          }
+        },
+        {
+          "key": "surname",
+          "type": "text",
+          "label": {
+            "en": "Surname",
+            "ru": "Фамилия"
+          }
+        },
+        {
+          "key": "birth",
+          "type": "text",
+          "label": {
+            "en": "Birth (as written)",
+            "ru": "Рождение (как записано)"
+          }
+        },
+        {
+          "key": "death",
+          "type": "text",
+          "label": {
+            "en": "Death (as written)",
+            "ru": "Смерть (как записано)"
+          }
+        },
+        {
+          "key": "note",
+          "type": "text",
+          "label": {
+            "en": "Note",
+            "ru": "Заметка"
+          }
+        },
+        {
+          "key": "parents",
+          "type": "ref",
+          "of": "person",
+          "many": true,
+          "label": {
+            "en": "Parents",
+            "ru": "Родители"
+          }
+        },
+        {
+          "key": "partners",
+          "type": "ref",
+          "of": "person",
+          "many": true,
+          "label": {
+            "en": "Partners",
+            "ru": "Супруги"
+          }
+        },
+        {
+          "key": "children",
+          "type": "ref",
+          "of": "person",
+          "many": true,
+          "label": {
+            "en": "Children",
+            "ru": "Дети"
+          }
+        },
+        {
+          "key": "unions",
+          "type": "ref",
+          "of": "union",
+          "many": true,
+          "label": {
+            "en": "Families",
+            "ru": "Семьи"
+          }
+        },
+        {
+          "key": "place",
+          "type": "ref",
+          "of": "place",
+          "label": {
+            "en": "Place",
+            "ru": "Место"
+          }
+        },
+        {
+          "key": "address",
+          "type": "text",
+          "label": {
+            "en": "Address (in words)",
+            "ru": "Адрес (словами)"
+          }
+        },
+        {
+          "key": "telegram",
+          "type": "text",
+          "label": {
+            "en": "Telegram"
+          }
+        },
+        {
+          "key": "whatsapp",
+          "type": "text",
+          "label": {
+            "en": "WhatsApp"
+          }
+        },
+        {
+          "key": "instagram",
+          "type": "text",
+          "label": {
+            "en": "Instagram"
+          }
+        },
+        {
+          "key": "facebook",
+          "type": "text",
+          "label": {
+            "en": "Facebook"
+          }
+        },
+        {
+          "key": "threads",
+          "type": "text",
+          "label": {
+            "en": "Threads"
+          }
+        },
+        {
+          "key": "tiktok",
+          "type": "text",
+          "label": {
+            "en": "TikTok"
+          }
+        },
+        {
+          "key": "vk",
+          "type": "text",
+          "label": {
+            "en": "VK"
+          }
+        },
+        {
+          "key": "ok",
+          "type": "text",
+          "label": {
+            "en": "Odnoklassniki"
+          }
+        },
+        {
+          "key": "youtube",
+          "type": "text",
+          "label": {
+            "en": "YouTube"
+          }
+        },
+        {
+          "key": "x",
+          "type": "text",
+          "label": {
+            "en": "X"
+          }
+        },
+        {
+          "key": "linkedin",
+          "type": "text",
+          "label": {
+            "en": "LinkedIn"
+          }
+        },
+        {
+          "key": "viber",
+          "type": "text",
+          "label": {
+            "en": "Viber"
+          }
+        },
+        {
+          "key": "signal",
+          "type": "text",
+          "label": {
+            "en": "Signal"
+          }
+        },
+        {
+          "key": "email",
+          "type": "text",
+          "label": {
+            "en": "Email"
+          }
+        },
+        {
+          "key": "phone",
+          "type": "text",
+          "label": {
+            "en": "Phone"
+          }
+        },
+        {
+          "key": "website",
+          "type": "text",
+          "label": {
+            "en": "Website"
+          }
+        },
+        {
+          "key": "media",
+          "type": "file",
+          "many": true,
+          "label": {
+            "en": "Media",
+            "ru": "Медиа"
+          }
+        },
+        {
+          "key": "tree",
+          "type": "ref",
+          "of": "tree",
+          "many": true,
+          "label": {
+            "en": "Trees",
+            "ru": "Деревья",
+            "hy": "Ծառեր"
+          }
+        }
+      ],
+      "layouts": [
+        "custom:hmtree.canvas",
+        "map",
+        "timeline"
+      ],
+      "actions": [
+        {
+          "id": "edit",
+          "label": {
+            "en": "Edit",
+            "ru": "Изменить"
+          },
+          "method": "PATCH",
+          "path": "api/hm/people/{id}",
+          "form": [
+            {
+              "key": "given",
+              "type": "string",
+              "label": "Given name"
+            },
+            {
+              "key": "surname",
+              "type": "string",
+              "label": "Surname"
+            },
+            {
+              "key": "sex",
+              "type": "enum",
+              "choices": [
+                "M",
+                "F",
+                "U"
+              ],
+              "label": "Sex"
+            },
+            {
+              "key": "birth",
+              "type": "string",
+              "label": "Birth",
+              "help": "As written: 1871, 03.1871 or 12.03.1871; other words are kept, undated"
+            },
+            {
+              "key": "death",
+              "type": "string",
+              "label": "Death"
+            },
+            {
+              "key": "note",
+              "type": "string",
+              "label": "Note"
+            }
+          ]
+        },
+        {
+          "id": "delete",
+          "label": {
+            "en": "Delete this person",
+            "ru": "Удалить человека"
+          },
+          "method": "DELETE",
+          "path": "api/hm/people/{id}"
+        },
+        {
+          "id": "add_child",
+          "label": {
+            "en": "Add a child",
+            "ru": "Добавить ребёнка"
+          },
+          "method": "POST",
+          "path": "api/hm/people/{id}/child",
+          "form": [
+            {
+              "key": "given",
+              "type": "string",
+              "label": "Given name"
+            },
+            {
+              "key": "surname",
+              "type": "string",
+              "label": "Surname"
+            },
+            {
+              "key": "sex",
+              "type": "enum",
+              "choices": [
+                "M",
+                "F",
+                "U"
+              ],
+              "label": "Sex"
+            },
+            {
+              "key": "birth",
+              "type": "string",
+              "label": "Birth",
+              "help": "As written: 1871, 03.1871 or 12.03.1871; other words are kept, undated"
+            }
+          ]
+        },
+        {
+          "id": "add_parent",
+          "label": {
+            "en": "Add a parent",
+            "ru": "Добавить родителя"
+          },
+          "method": "POST",
+          "path": "api/hm/people/{id}/parent",
+          "form": [
+            {
+              "key": "given",
+              "type": "string",
+              "label": "Given name"
+            },
+            {
+              "key": "surname",
+              "type": "string",
+              "label": "Surname"
+            },
+            {
+              "key": "sex",
+              "type": "enum",
+              "choices": [
+                "M",
+                "F",
+                "U"
+              ],
+              "label": "Sex"
+            },
+            {
+              "key": "birth",
+              "type": "string",
+              "label": "Birth",
+              "help": "As written: 1871, 03.1871 or 12.03.1871; other words are kept, undated"
+            }
+          ]
+        },
+        {
+          "id": "add_spouse",
+          "label": {
+            "en": "Add a spouse",
+            "ru": "Добавить супруга"
+          },
+          "method": "POST",
+          "path": "api/hm/people/{id}/spouse",
+          "form": [
+            {
+              "key": "given",
+              "type": "string",
+              "label": "Given name"
+            },
+            {
+              "key": "surname",
+              "type": "string",
+              "label": "Surname"
+            },
+            {
+              "key": "sex",
+              "type": "enum",
+              "choices": [
+                "M",
+                "F",
+                "U"
+              ],
+              "label": "Sex"
+            },
+            {
+              "key": "birth",
+              "type": "string",
+              "label": "Birth",
+              "help": "As written: 1871, 03.1871 or 12.03.1871; other words are kept, undated"
+            }
+          ]
+        },
+        {
+          "id": "new",
+          "label": {
+            "en": "Add a person",
+            "ru": "Добавить человека"
+          },
+          "method": "POST",
+          "path": "api/hm/people",
+          "form": [
+            {
+              "key": "given",
+              "type": "string",
+              "label": "Given name"
+            },
+            {
+              "key": "surname",
+              "type": "string",
+              "label": "Surname"
+            },
+            {
+              "key": "sex",
+              "type": "enum",
+              "choices": [
+                "M",
+                "F",
+                "U"
+              ],
+              "label": "Sex"
+            },
+            {
+              "key": "birth",
+              "type": "string",
+              "label": "Birth",
+              "help": "As written: 1871, 03.1871 or 12.03.1871; other words are kept, undated"
+            }
+          ]
+        },
+        {
+          "id": "attach_child",
+          "label": {
+            "en": "Attach an existing child",
+            "ru": "Привязать ребёнка"
+          },
+          "method": "POST",
+          "path": "api/hm/people/{id}/attach/child",
+          "form": [
+            {
+              "key": "person",
+              "type": "item",
+              "of": "person",
+              "label": "Person"
+            }
+          ]
+        },
+        {
+          "id": "attach_parent",
+          "label": {
+            "en": "Attach an existing parent",
+            "ru": "Привязать родителя"
+          },
+          "method": "POST",
+          "path": "api/hm/people/{id}/attach/parent",
+          "form": [
+            {
+              "key": "person",
+              "type": "item",
+              "of": "person",
+              "label": "Person"
+            }
+          ]
+        },
+        {
+          "id": "attach_spouse",
+          "label": {
+            "en": "Attach an existing spouse",
+            "ru": "Привязать супруга"
+          },
+          "method": "POST",
+          "path": "api/hm/people/{id}/attach/spouse",
+          "form": [
+            {
+              "key": "person",
+              "type": "item",
+              "of": "person",
+              "label": "Person"
+            }
+          ]
+        },
+        {
+          "id": "detach",
+          "label": {
+            "en": "Remove a relation",
+            "ru": "Убрать связь"
+          },
+          "method": "POST",
+          "path": "api/hm/people/{id}/detach",
+          "form": [
+            {
+              "key": "rel",
+              "type": "enum",
+              "choices": [
+                "parent",
+                "child",
+                "spouse"
+              ],
+              "label": "They are this person's",
+              "help": "Only the link goes; both people stay in the tree"
+            },
+            {
+              "key": "person",
+              "type": "item",
+              "of": "person",
+              "label": "Person"
+            }
+          ]
+        },
+        {
+          "id": "place",
+          "label": {
+            "en": "Set the place",
+            "ru": "Указать место"
+          },
+          "method": "PUT",
+          "path": "api/hm/people/{id}/place",
+          "form": [
+            {
+              "key": "place",
+              "type": "item",
+              "of": "place",
+              "label": "Place",
+              "help": "From the bundled list of countries and cities"
+            },
+            {
+              "key": "address",
+              "type": "string",
+              "label": "Or a place in words",
+              "help": "For a village or a house the list does not have; it gets no pin on the map"
+            }
+          ]
+        },
+        {
+          "id": "add_media",
+          "label": {
+            "en": "Add photos or media",
+            "ru": "Добавить фото или медиа"
+          },
+          "method": "POST",
+          "path": "api/hm/people/{id}/media",
+          "form": [
+            {
+              "key": "files",
+              "type": "file",
+              "accepts": [
+                "image/*",
+                "audio/*",
+                "video/*"
+              ],
+              "max_bytes": 536870912,
+              "many": true,
+              "label": "Files"
+            }
+          ]
+        },
+        {
+          "id": "links",
+          "label": {
+            "en": "Social links",
+            "ru": "Соцсети"
+          },
+          "method": "PUT",
+          "path": "api/hm/people/{id}/links",
+          "form": [
+            {
+              "key": "telegram",
+              "type": "string",
+              "label": "Telegram"
+            },
+            {
+              "key": "whatsapp",
+              "type": "string",
+              "label": "WhatsApp"
+            },
+            {
+              "key": "instagram",
+              "type": "string",
+              "label": "Instagram"
+            },
+            {
+              "key": "facebook",
+              "type": "string",
+              "label": "Facebook"
+            },
+            {
+              "key": "threads",
+              "type": "string",
+              "label": "Threads"
+            },
+            {
+              "key": "tiktok",
+              "type": "string",
+              "label": "TikTok"
+            },
+            {
+              "key": "vk",
+              "type": "string",
+              "label": "VK"
+            },
+            {
+              "key": "ok",
+              "type": "string",
+              "label": "Odnoklassniki"
+            },
+            {
+              "key": "youtube",
+              "type": "string",
+              "label": "YouTube"
+            },
+            {
+              "key": "x",
+              "type": "string",
+              "label": "X"
+            },
+            {
+              "key": "linkedin",
+              "type": "string",
+              "label": "LinkedIn"
+            },
+            {
+              "key": "viber",
+              "type": "string",
+              "label": "Viber"
+            },
+            {
+              "key": "signal",
+              "type": "string",
+              "label": "Signal"
+            },
+            {
+              "key": "email",
+              "type": "string",
+              "label": "Email"
+            },
+            {
+              "key": "phone",
+              "type": "string",
+              "label": "Phone"
+            },
+            {
+              "key": "website",
+              "type": "string",
+              "label": "Website"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "tree",
+      "title": {
+        "en": "Trees",
+        "ru": "Деревья",
+        "hy": "Ծառեր"
+      },
+      "icon": "tree",
+      "list": {
+        "path": "api/hm/manage/trees",
+        "page": "none"
+      },
+      "detail": {
+        "path": "api/hm/manage/trees/{id}"
+      },
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "role": "title",
+          "label": {
+            "en": "Name",
+            "ru": "Название"
+          }
+        },
+        {
+          "key": "people",
+          "type": "number",
+          "role": "subtitle",
+          "label": {
+            "en": "People",
+            "ru": "Людей"
+          }
+        },
+        {
+          "key": "role",
+          "type": "enum",
+          "choices": [
+            "owner",
+            "editor",
+            "viewer"
+          ],
+          "label": {
+            "en": "Your role",
+            "ru": "Ваша роль"
+          }
+        },
+        {
+          "key": "archived",
+          "type": "bool",
+          "label": {
+            "en": "Archived",
+            "ru": "В архиве"
+          }
+        },
+        {
+          "key": "open_to_linking",
+          "type": "bool",
+          "label": {
+            "en": "Open to linking",
+            "ru": "Открыто для связей"
+          }
+        },
+        {
+          "key": "gedcom",
+          "type": "file",
+          "label": {
+            "en": "GEDCOM 5.5.1"
+          }
+        },
+        {
+          "key": "gedcom7",
+          "type": "file",
+          "label": {
+            "en": "GEDCOM 7"
+          }
+        }
+      ],
+      "layouts": [
+        "list"
+      ],
+      "actions": [
+        {
+          "id": "new",
+          "label": {
+            "en": "Create a tree",
+            "ru": "Создать дерево",
+            "hy": "Ստեղծել ծառ"
+          },
+          "method": "POST",
+          "path": "api/hm/manage/trees",
+          "form": [
+            {
+              "key": "name",
+              "type": "string",
+              "label": "Name"
+            }
+          ]
+        },
+        {
+          "id": "edit",
+          "label": {
+            "en": "Rename",
+            "ru": "Переименовать"
+          },
+          "method": "PATCH",
+          "path": "api/hm/manage/trees/{id}",
+          "form": [
+            {
+              "key": "name",
+              "type": "string",
+              "label": "Name"
+            },
+            {
+              "key": "open_to_linking",
+              "type": "bool",
+              "label": "Open to linking",
+              "help": "May take part in proposals to link people across trees"
+            }
+          ]
+        },
+        {
+          "id": "archive",
+          "label": {
+            "en": "Archive",
+            "ru": "В архив"
+          },
+          "method": "POST",
+          "path": "api/hm/manage/trees/{id}/archive"
+        },
+        {
+          "id": "unarchive",
+          "label": {
+            "en": "Unarchive",
+            "ru": "Вернуть из архива"
+          },
+          "method": "POST",
+          "path": "api/hm/manage/trees/{id}/unarchive"
+        }
+      ]
+    },
+    {
+      "kind": "union",
+      "title": {
+        "en": "Families",
+        "ru": "Семьи"
+      },
+      "icon": "family",
+      "list": {
+        "path": "api/hm/unions",
+        "page": "cursor",
+        "filters": [
+          {
+            "key": "tree",
+            "path": "api/hm/trees",
+            "of": "tree",
+            "label": {
+              "en": "Trees",
+              "ru": "Деревья",
+              "hy": "Ծառեր"
+            }
+          }
+        ]
+      },
+      "detail": {
+        "path": "api/hm/unions/{id}"
+      },
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "role": "title",
+          "label": {
+            "en": "Partners",
+            "ru": "Супруги"
+          }
+        },
+        {
+          "key": "date",
+          "type": "text",
+          "role": "subtitle",
+          "label": {
+            "en": "Date (as written)",
+            "ru": "Дата (как записано)"
+          }
+        },
+        {
+          "key": "married",
+          "type": "date",
+          "label": {
+            "en": "Year",
+            "ru": "Год"
+          }
+        },
+        {
+          "key": "kind",
+          "type": "enum",
+          "choices": [
+            "marriage",
+            "parents"
+          ],
+          "label": {
+            "en": "Kind",
+            "ru": "Вид"
+          }
+        },
+        {
+          "key": "divorced",
+          "type": "bool",
+          "label": {
+            "en": "Divorced",
+            "ru": "Развод"
+          }
+        },
+        {
+          "key": "partners",
+          "type": "ref",
+          "of": "person",
+          "many": true,
+          "label": {
+            "en": "Partners",
+            "ru": "Супруги"
+          }
+        },
+        {
+          "key": "tree",
+          "type": "ref",
+          "of": "tree",
+          "many": true,
+          "label": {
+            "en": "Trees",
+            "ru": "Деревья",
+            "hy": "Ծառեր"
+          }
+        }
+      ],
+      "layouts": [
+        "list"
+      ],
+      "actions": [
+        {
+          "id": "edit",
+          "label": {
+            "en": "Edit",
+            "ru": "Изменить"
+          },
+          "method": "PATCH",
+          "path": "api/hm/unions/{id}",
+          "form": [
+            {
+              "key": "date",
+              "type": "string",
+              "label": "Date",
+              "help": "As written: 1871, 03.1871 or 12.03.1871"
+            },
+            {
+              "key": "divorced",
+              "type": "bool",
+              "label": "Divorced"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "place",
+      "title": {
+        "en": "Places",
+        "ru": "Места"
+      },
+      "icon": "place",
+      "list": {
+        "path": "api/hm/places",
+        "page": "cursor",
+        "search": true
+      },
+      "detail": {
+        "path": "api/hm/places/{id}"
+      },
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "role": "title",
+          "label": {
+            "en": "Name",
+            "ru": "Название"
+          }
+        },
+        {
+          "key": "country",
+          "type": "text",
+          "role": "subtitle",
+          "label": {
+            "en": "Country",
+            "ru": "Страна"
+          }
+        },
+        {
+          "key": "at",
+          "type": "geo",
+          "role": "geo",
+          "label": {
+            "en": "Place",
+            "ru": "Место"
+          }
+        }
+      ],
+      "layouts": [
+        "list"
+      ],
+      "actions": []
+    }
+  ]
+}
