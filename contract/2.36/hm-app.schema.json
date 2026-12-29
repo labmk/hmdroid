@@ -74,6 +74,7 @@
     "badge": { "$ref": "#/$defs/rel", "description": "contract 1.51, spec.md §11: GET as the person, {items: [id]}, what waits for them that the app's own action clears" },
     "widgets": { "$ref": "#/$defs/rel", "description": "contract 2.22, spec.md §11: GET as the person, {cards: [Card]}, small cards drawn from five templates" },
     "wallpaper": { "$ref": "#/$defs/rel", "description": "contract 2.22, spec.md §11: GET as the person, {sources}, and ?source= {images}" },
+    "readings": { "$ref": "#/$defs/rel", "description": "contract 2.32, spec.md §11: with the governor's token, documents an outside agent reads in place of a model call: list, instructions, take, submit, release, and hand (2.33)" },
     "views": { "$ref": "#/$defs/rel", "description": "hm-views/1: what the app's content looks like to a generic client (contract 1.13, spec.md §13)" },
     "sync": {
       "type": "object", "required": ["url", "kinds"], "additionalProperties": false,

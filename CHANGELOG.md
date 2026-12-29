@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.18.0
+
+- The SDK reads localized action labels, help and enum names with English and plain-text fallbacks.
+- The pinned SDK exercises the Push endpoints without registering the Android app for push.
+
 ## 1.17.4
 
 - `CONTRIBUTING.md` says what anyone can do with the project and how a change gets in.

@@ -315,6 +315,10 @@ internal class SharedCaseRun(private val origin: URI, private val doc: JsonObjec
                 val uri = a.text("uri") ?: obj("receipt")["receipts"]!!.jsonArray.first().jsonObject.text("uri")!!
                 project(client().resolve(uri), "uri", "label", "url", "kind", "app")
             }
+            "push" -> client().push()
+            "push_register" -> client().registerPush(a.text("id")!!, a.text("device_token")!!,
+                a.text("environment")!!, a.text("name")!!)
+            "push_remove" -> client().removePush(a.text("id")!!)
             "views" -> app().views(a.text("lang") ?: "en").views
             "parse_views" -> ViewsDocument.parse(doc["fixtures"]!!.jsonObject[a.text("document")]!!.toString().toByteArray(), a.text("lang") ?: "en", "demo")
             "layout" -> JsonPrimitive(views().layout(a.text("kind")!!, strings("modules").toSet()))
@@ -437,7 +441,19 @@ internal class SharedCaseRun(private val origin: URI, private val doc: JsonObjec
                 put("id", a["id"]!!); put("label", v.text(a["label"])!!); put("method", a["method"]!!)
                 put("when", a["when"] ?: JsonNull)
                 put("scope", if ("{id}" in a.text("path")!!) "item" else if (a.flag("many")) "many" else "entity")
-                put("form", JsonArray(a.array("form").map { it.jsonObject["key"]!! }))
+                val form = a.array("form").map { it.jsonObject }
+                put("form", JsonArray(form.map { it["key"]!! }))
+                put("input_text", JsonArray(form.map { field -> buildJsonObject {
+                    put("key", field["key"]!!)
+                    put("label", v.inputLabel(field))
+                    put("help", v.inputHelp(field)?.let(::JsonPrimitive) ?: JsonNull)
+                    put("choices", buildJsonObject {
+                        field.array("choices").forEach { choice ->
+                            val value = choice.jsonPrimitive.content
+                            put(value, v.inputChoiceLabel(field, value))
+                        }
+                    })
+                } }))
             } }))
         } }))
     }
@@ -464,7 +480,7 @@ internal class SharedCaseRun(private val origin: URI, private val doc: JsonObjec
         private val RECEIPT = arrayOf("id", "parent", "sha256", "filename", "app", "hint", "uri", "label", "via", "result", "detail", "source", "bytes", "recovers")
         private val SOURCE = arrayOf("sha256", "bytes", "source", "result")
         private val OPERATIONS = setOf("photo_findings", "photo_preview", "photo_decide", "photo_versions", "photo_version_file", "board", "save_board", "report_run", "photo_proof", "photo_bin",
-            "photo_binned", "photo_restore", "photo_deletes", "photo_albums", "recover", "upload_start", "upload_parts", "upload_status", "upload_complete", "upload_cancel", "offered", "sync", "sync_all", "write", "stage", "stage_get", "stage_delete", "attention_update", "badges", "home", "put_home", "store", "client", "login", "refresh", "logout", "me", "apps", "keys", "healthy", "signed_in", "access_grant", "store_state", "snapshot", "compare", "app", "app_contract", "app_get", "parse_contract", "parse_version", "mint", "mock", "mark", "requests", "ingest", "send", "discard", "undo", "receipts", "sources", "sources_all", "claim", "search", "resolve", "concurrent", "views", "parse_views", "layout", "list", "list_all", "detail", "histogram", "choices", "choice_seen", "create_choice", "act", "prefill", "ask", "open_ref", "account", "set_email", "change_passphrase", "attention", "acknowledge", "people", "person", "create_person", "update_person", "set_access", "set_passphrase", "reset_passphrase", "settings_schema", "settings_config", "put_settings", "system", "update_hmc", "create_token", "set_token_scopes", "revoke_token", "ops_apps", "ops_run", "ops_wait", "audit_events", "audit_all")
+            "photo_binned", "photo_restore", "photo_deletes", "photo_albums", "recover", "upload_start", "upload_parts", "upload_status", "upload_complete", "upload_cancel", "offered", "sync", "sync_all", "write", "stage", "stage_get", "stage_delete", "attention_update", "badges", "push", "push_register", "push_remove", "home", "put_home", "store", "client", "login", "refresh", "logout", "me", "apps", "keys", "healthy", "signed_in", "access_grant", "store_state", "snapshot", "compare", "app", "app_contract", "app_get", "parse_contract", "parse_version", "mint", "mock", "mark", "requests", "ingest", "send", "discard", "undo", "receipts", "sources", "sources_all", "claim", "search", "resolve", "concurrent", "views", "parse_views", "layout", "list", "list_all", "detail", "histogram", "choices", "choice_seen", "create_choice", "act", "prefill", "ask", "open_ref", "account", "set_email", "change_passphrase", "attention", "acknowledge", "people", "person", "create_person", "update_person", "set_access", "set_passphrase", "reset_passphrase", "settings_schema", "settings_config", "put_settings", "system", "update_hmc", "create_token", "set_token_scopes", "revoke_token", "ops_apps", "ops_run", "ops_wait", "audit_events", "audit_all")
         private val MATCHERS = setOf("\$len", "\$type", "\$min", "\$max", "\$has")
         private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         private fun project(b: JsonObject, vararg keys: String) = JsonObject(keys.associateWith { b[it] ?: JsonNull })

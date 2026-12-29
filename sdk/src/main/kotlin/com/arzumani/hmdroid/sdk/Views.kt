@@ -12,6 +12,11 @@ class ViewsDocument private constructor(val document: JsonObject, val language: 
     fun action(kind: String, id: String): JsonObject = entity(kind).array("actions").map { it.jsonObject }
         .firstOrNull { it.text("id") == id } ?: throw ContractException("Unknown action")
     fun text(value: JsonElement?): String? = (value as? JsonObject)?.let { it.text(language) ?: it.text("en") }
+    fun inputLabel(input: JsonObject): String = text(input["labels"]) ?: input.text("label")!!
+    fun inputHelp(input: JsonObject): String? = text(input["helps"]) ?: input.text("help")
+    fun inputChoiceLabel(input: JsonObject, value: String): String =
+        text((input["choices_texts"] as? JsonObject)?.get(value)) ?: value
+
     fun fieldLabel(kind: String, key: String): String = text(entity(kind).objects("fields").firstOrNull { it.text("key") == key }?.get("label")) ?: key
     fun layout(kind: String, modules: Set<String> = emptySet()): String = entity(kind).array("layouts").map { it.jsonPrimitive.content }
         .firstOrNull { it in GENERIC_LAYOUTS || it.removePrefix("custom:") in modules } ?: "web"
@@ -64,6 +69,20 @@ class ViewsDocument private constructor(val document: JsonObject, val language: 
                     fields.forEach { f ->
                         val choices = f.array("choices")
                         valid(if (f.text("type") == "enum") choices.isNotEmpty() && choices.distinct().size == choices.size else "choices" !in f)
+                        for ((plain, localized) in listOf("label" to "labels", "help" to "helps")) {
+                            f[localized]?.let { texts ->
+                                labels(texts)
+                                valid(texts.jsonObject.text("en") == f.text(plain))
+                            }
+                        }
+                        f["choices_texts"]?.let { texts ->
+                            valid(f.text("type") == "enum" && texts is JsonObject)
+                            texts.jsonObject.forEach { (value, translations) ->
+                                valid(JsonPrimitive(value) in choices)
+                                labels(translations)
+                                valid(translations.jsonObject.text("en") != null)
+                            }
+                        }
                         f["default"]?.takeIf { it != JsonNull }?.let { v ->
                             valid(when (f.text("type")) {
                                 "int" -> v is JsonPrimitive && !v.isString && v.longOrNull != null
