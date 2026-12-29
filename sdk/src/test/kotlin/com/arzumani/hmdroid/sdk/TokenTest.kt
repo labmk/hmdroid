@@ -9,7 +9,7 @@ import java.nio.file.Path
 import java.util.Base64
 
 class TokenTest {
-    private val vectors = parseObject(Path.of(System.getProperty("hmdroid.root"), "contract/2.30/vectors.json").toFile().readBytes())
+    private val vectors = parseObject(Path.of(System.getProperty("hmdroid.root"), "contract/2.36/vectors.json").toFile().readBytes())
     private val verifier = AccessTokenVerifier(vectors["jwks"]!!.jsonObject, vectors.text("aud")!!, vectors.integer("leeway")!!)
     private val now = vectors.integer("now")!!
 

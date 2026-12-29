@@ -127,6 +127,34 @@ class HmcClient(
             download = ResourceDownload(destination, declaredBytes, limit, control, progress)))
     }
 
+    /** Installation endpoints of the pinned contract. Android does not register with APNs. */
+    fun push(): JsonObject {
+        val version = ContractVersion.parse(apps().text("contract") ?: "0.0")
+        if (version.major != 2 || version.minor < 35) return buildJsonObject { put("available", false) }
+        val state = api("GET", "push") ?: throw ContractException("Missing push status")
+        return buildJsonObject {
+            put("available", true)
+            put("platforms", state["platforms"] as? JsonArray ?: throw ContractException("Missing push platforms"))
+            put("installations", JsonArray(state.array("installations").map { pushInstallation(it.jsonObject) }))
+        }
+    }
+
+    fun registerPush(id: String, token: String, environment: String, name: String): JsonObject =
+        pushInstallation(api("PUT", "push/${segment(id)}",
+            jsonBody("platform" to "apns", "token" to token, "environment" to environment, "name" to name))
+            ?: throw ContractException("Missing push installation"))
+
+    fun removePush(id: String) {
+        api("DELETE", "push/${segment(id)}")
+    }
+
+    private fun pushInstallation(row: JsonObject): JsonObject = buildJsonObject {
+        for (key in listOf("id", "platform", "environment", "name", "updated")) {
+            put(key, row.text(key) ?: throw ContractException("Missing push installation field"))
+        }
+        put("kinds", row["kinds"] as? JsonArray ?: throw ContractException("Missing push kinds"))
+    }
+
     fun search(text: String): JsonObject = api("GET", "search", parameters = mapOf("q" to text))!!
     fun widgets(surface: String = "home"): WidgetFeed = WidgetFeed(api("GET", "widgets", parameters = mapOf("surface" to surface))!!)
     fun wallpaperSources(language: String): List<WallpaperSource> = api("GET", "wallpaper/sources")!!.objects("sources").mapNotNull { row ->

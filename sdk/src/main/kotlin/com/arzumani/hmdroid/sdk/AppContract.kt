@@ -7,7 +7,7 @@ import java.net.URLEncoder
 
 data class ContractVersion(val major: Int, val minor: Int) {
     companion object {
-        val PINNED = ContractVersion(2, 30)
+        val PINNED = ContractVersion(2, 36)
         fun parse(value: String): ContractVersion {
             if (!value.matches(Regex("[0-9]+\\.[0-9]+"))) throw ProtocolException("Invalid contract version")
             val parts = value.split('.').map { it.toIntOrNull() ?: throw ProtocolException("Invalid contract version") }

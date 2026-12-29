@@ -1,5 +1,8 @@
 # Architecture
 
+The SDK exposes household-language labels, help and enum names for declared action inputs.
+The original values remain available to the renderer and are used in action requests.
+
 ## Context
 
 The app is a client of an HMC server. HMC is the single endpoint for the apps it manages: sign-in, uploads, native

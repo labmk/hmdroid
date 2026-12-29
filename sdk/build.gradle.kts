@@ -7,7 +7,7 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 tasks.processResources {
-    from(rootProject.file("contract/2.30")) { include("hm-app.schema.json", "hm-views.schema.json") }
+    from(rootProject.file("contract/2.36")) { include("hm-app.schema.json", "hm-views.schema.json") }
 }
 tasks.test {
     useJUnitPlatform()
