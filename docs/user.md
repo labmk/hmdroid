@@ -9,6 +9,7 @@
 - Plain `http://` works only if you type it. The app never falls back from HTTPS to HTTP, and TLS errors are never bypassed.
 - Signing in asks for no media permission. Uploads stay off until you turn them on.
 - The app uses the language of your HMC account (English, German or Russian), else the phone's language, else English.
+- In native forms, field names, hints and choices appear in that language when the app provides translations.
 - The refresh credential is stored encrypted with Android Keystore, tied to your server, and kept out of backups.
 - Sign out removes that account's offline copy and drafts.
 
