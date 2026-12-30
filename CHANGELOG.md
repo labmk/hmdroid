@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.19.0
+
+- Native action forms show translated labels, hints and choices where the app supplies them.
+
 ## 1.18.0
 
 - The SDK reads localized action labels, help and enum names with English and plain-text fallbacks.

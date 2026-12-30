@@ -113,6 +113,7 @@ internal fun nativeDate(model: NativeViewsModel, context: Context, resources: an
         }
     }, update = { root ->
         val input = root.getChildAt(0) as EditText
+        input.contentDescription = label; input.hint = label
         input.isEnabled = enabled; input.setTextColor(palette.text.toArgb()); input.setHintTextColor(palette.muted.toArgb()); input.backgroundTintList = ColorStateList.valueOf(palette.accent.toArgb())
         if (input.text.toString() != value && !input.hasFocus()) input.setText(value)
     }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
@@ -124,7 +125,8 @@ internal fun nativeDate(model: NativeViewsModel, context: Context, resources: an
     form.fields.filter { Repeats.asked(it.word("key"), form) }.forEach { field ->
         key(field.word("key")) {
             val key = field.word("key")!!; val type = field.word("type").orEmpty()
-            val label = (field["label"] as? JsonPrimitive)?.contentOrNull ?: model.document.text(field["label"]) ?: key
+            val label = if (field.word("label") != null) model.document.inputLabel(field)
+                else model.document.text(field["label"]) ?: key
             val value = form.values[key].orEmpty()
             Label(label, palette.text)
             when (type) {
@@ -154,11 +156,18 @@ internal fun nativeDate(model: NativeViewsModel, context: Context, resources: an
                     contentDescription = resources.getString(R.string.native_input, label); textSize = 16f; minHeight = (48 * resources.displayMetrics.density).toInt()
                     setOnCheckedChangeListener { _, selected -> form.values[key] = selected.toString() }
                 } }, update = { control ->
+                    control.contentDescription = resources.getString(R.string.native_input, label)
                     control.isEnabled = !model.busy; control.isChecked = value == "true"; control.text = if (control.isChecked) resources.getString(R.string.native_yes) else resources.getString(R.string.native_no)
                     control.setTextColor(palette.text.toArgb()); control.thumbTintList = ColorStateList.valueOf(palette.accent.toArgb())
                 }, modifier = Modifier.fillMaxWidth())
-                "enum" -> NativeButton(label + ": " + if (value.isEmpty()) stringResource(R.string.native_choose) else Repeats.word(resources, key, value), null, palette, !model.busy) {
-                    val choices = field.words("choices"); nativeChoice(model, context, label, choices.map { Repeats.word(resources, key, it) }) { form.values[key] = choices[it] }
+                "enum" -> {
+                    fun choiceLabel(choice: String): String = if ("choices_texts" in field)
+                        model.document.inputChoiceLabel(field, choice) else Repeats.word(resources, key, choice)
+                    val current = if (value.isEmpty()) stringResource(R.string.native_choose) else choiceLabel(value)
+                    NativeButton("$label: $current", null, palette, !model.busy) {
+                        val choices = field.words("choices")
+                        nativeChoice(model, context, label, choices.map(::choiceLabel)) { form.values[key] = choices[it] }
+                    }
                 }
                 "date", "datetime" -> NativeButton(label + ": " + if (value.isEmpty()) stringResource(R.string.native_choose_date) else nativePlain(JsonPrimitive(value), type), null, palette, !model.busy) {
                     val date = runCatching { LocalDate.parse(value.take(10)) }.getOrDefault(LocalDate.now())
@@ -176,6 +185,7 @@ internal fun nativeDate(model: NativeViewsModel, context: Context, resources: an
                 }
                 else -> NativeTextInput(resources.getString(R.string.native_input, label), value, type, palette, !model.busy) { form.values[key] = it }
             }
+            model.document.inputHelp(field)?.let { Label(it, palette.muted) }
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
