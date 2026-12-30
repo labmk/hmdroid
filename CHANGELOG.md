@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.18.1
+
+- Check Android requirements, connect to HMC and distinguish offline data from live services.
+
 ## 1.18.0
 
 - The SDK reads localized action labels, help and enum names with English and plain-text fallbacks.

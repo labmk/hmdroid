@@ -1,13 +1,16 @@
 # HMC for Android
 
-This is the Android app for [HMC](https://github.com/labmk/HMC). HMC is a control panel for a small home server that
-installs, updates and backs up apps like photos, trips, a calendar or a family tree. This app puts those apps in one
-place on your phone, and sends photos and files to your server. It is written in Kotlin with Jetpack Compose.
+**Use your [HMC](https://github.com/labmk/HMC) apps on Android.**
 
-Your data stays on your own server. The app talks only to the HMC address you type in. The app is called **HMC** on the
-phone; the project is named hmdroid.
+Browse photos, scan documents and upload files to your home server. You can read saved trips
+and family trees offline. Supported edits sync when you reconnect. Large originals and live
+services may require a connection.
 
-## What you get
+**Requires Android 17 (API 37).** Use the signed APK linked from your HMC server when
+available. The build instructions below produce an emulator APK. Physical device behaviour
+has yet to be verified.
+
+## Everyday tasks
 
 - One sign-in for every app on your HMC.
 - Home with a tile for each app, count badges and an Attention list.
@@ -18,14 +21,11 @@ phone; the project is named hmdroid.
 - Offline use for trips, family trees and other apps that support it, with changes sent later.
 - English, German and Russian, following your HMC account's language.
 
-## Install
-
-You need an HMC server first. The app has no Play Store release: you build it, or take the signed APK your HMC's own
-page links to.
+## Build for the emulator
 
 1. Install JDK 17 and the Android SDK (platform 37.1, build-tools 36.0.0). Set `JAVA_HOME` and `ANDROID_HOME`.
 2. Clone this repository: `git clone https://github.com/labmk/hmdroid.git`
-3. Build: `./gradlew :app:assembleDebug`. The APK is in `app/build/outputs/apk/debug/`.
+3. Run `cd hmdroid`, then `./gradlew :app:assembleDebug`. The APK is in `app/build/outputs/apk/debug/`.
 4. Install on an Android 17 emulator: `adb -e install -r app/build/outputs/apk/debug/app-debug.apk`.
 5. Open the app and type your HMC address, your username and passphrase.
 
@@ -34,10 +34,7 @@ The debug build is for emulators only. A signed release APK needs your own signi
 
 ## Limits
 
-- It is a client: with no HMC server it has nothing to show.
-- Settings and administration open HMC's own web pages. They are not native screens.
-- The target and minimum is Android 17 (API 37).
-- Behaviour on a real phone is not verified. The automated checks run on an emulator.
+- Settings and administration open in embedded HMC web pages.
 - Android's photo picker cannot send original files; use Choose files.
 - There is no iPhone build here: see [hmobile](https://github.com/labmk/hmobile).
 
