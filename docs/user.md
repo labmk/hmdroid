@@ -77,13 +77,13 @@ The shortcut exists only when a destination app declares scanning.
 - Timeline shows connected cards by day. During a trip it opens at today with the next journey open and its pass.
 - Warnings stand in their day with an answer and **Ignore**.
 - Map: one numbered pin per place, in day order. The corner button brings all pins into view.
-- Documents: passes, the PDF kit, the calendar file, files by booking, photos and notes. Originals keep their bytes.
+- Documents: passes, the PDF kit, the calendar file, files by booking, photos and notes. The app preserves the original files unchanged.
 - Search in the open trip finds bookings, documents and notes.
 - **Tools** adds a document, tells the AI (text becomes a note, a file becomes a document), and lists the server's
   own operations. Anything the server does not declare is left out.
 - Deals, your personal account and My trips are on the web.
 
-## Calendar and tasks (HMBI)
+## Calendar and tasks (HMbi)
 
 - Sections Calendar, Tasks and Review. Review is a web page. Reminders and rules are on the web.
 - Day, 3 days, work week and week are one strip: swipe over days, pinch to change width, pinch in far to open Month.
@@ -92,7 +92,7 @@ The shortcut exists only when a destination app declares scanning.
   repeats moves.
 - Edit and Delete act on the event behind an occurrence. Deleting one date of a series leaves the series;
   deleting the series says every repeat goes. Tasks repeat too, and a custom rule is asked for with Custom.
-- Without a network or with pending changes the offline copy is drawn. An event made offline appears once HMBI has it.
+- While offline or waiting for sync, the app displays saved data. New events appear after HMbi receives them.
 
 ## Family tree (HMTree)
 
