@@ -51,8 +51,8 @@ or changed source. It never contacts a live HMC.
 - Scenarios include launcher, uploads, native-views, attention, gallery, trip, offline, scan, albums, catalogue, recovery,
   receipts, sync-board, corrections, news, follow, archive, calendar, cards, finance, storage and release.
 - Use an emulator with an empty media library for `uploads`. Only fixture-created MediaStore entries are removed at teardown.
-- The probe package keeps one UiAutomation connection for the whole scenario; short-lived command-line dumps lost the
-  WebView subtree after an authenticated reload. Read the real accessibility tree; do not patch the app to pass.
+- Keep one UiAutomation connection open throughout the scenario so the probe can read the WebView
+  accessibility tree after an authenticated reload.
 - Test live-HMC use with a synthetic account and data, a clean app container, revoked media access and uploads off before
   sign-in. Use an invented GPS-bearing JPEG to test the document picker.
 
