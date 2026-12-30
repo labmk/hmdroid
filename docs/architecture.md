@@ -1,14 +1,12 @@
 # Architecture
 
-The SDK exposes household-language labels, help and enum names for declared action inputs.
-The original values remain available to the renderer and are used in action requests.
+The Android client uses Kotlin and Jetpack Compose. HMC handles authentication and routes
+uploads, search, sync and requests to the apps it manages. The client renders supported views
+locally and opens administration pages in a signed-in web view.
 
-## Context
+## Contract and server responsibilities
 
-The app is a client of an HMC server. HMC is the single endpoint for the apps it manages: sign-in, uploads, native
-access, search and sync go through it. The app is native Kotlin and Jetpack Compose, written from the text contract in
-`contract/<x.y>/spec.md`, not ported from the iPhone code. It targets Android 17 (API 37) as minimum and target.
-
+- The SDK displays translated action labels, help and choices. Requests use the original values.
 - The contract is pinned by version and hmkit commit in `contract/*/PIN`. Vendored files, shared test cases, the mock and the design tokens come from
   that commit as one set. Re-pin deliberately; never follow main.
 - Business rules stay on the server. The client holds no passwords, no signing material and no server rules, and it keeps no mirror of family data

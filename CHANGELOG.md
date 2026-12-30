@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.19.1
+
+- Check Android requirements, connect to HMC and distinguish offline data from live services.
+
 ## 1.19.0
 
 - Native action forms show translated labels, hints and choices where the app supplies them.
