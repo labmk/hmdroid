@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.19.2
+
+- The storage emulator scenario checks pending edits in the app’s Account menu and keeps the edit form open when the keyboard is hidden.
+
 ## 1.19.1
 
 - Check Android requirements, connect to HMC and distinguish offline data from live services.
