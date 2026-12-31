@@ -8,6 +8,9 @@ def run(env):
     server=env['server'];fixture['server']=server;address=server.server_address
     root='no_backup/carried/'+hashlib.sha256((env['origin']+'/\0alice').encode()).hexdigest()
     def back():adb('shell','input','keyevent','4')
+    def hide_keyboard():
+        # Back leaves the current screen if the keyboard is already hidden.
+        if b'mInputShown=true' in adb('shell','dumpsys','input_method'):back()
     def wait(predicate, seconds=60):
         deadline=time.monotonic()+seconds
         while time.monotonic()<deadline:
@@ -45,10 +48,10 @@ def run(env):
     def pulls(app,mark):return [r for r in requests[mark:] if r.get('app')==app and r.get('path')=='api/hm/sync']
     def edit(note):
         home();tap('HMTree');find('Invented Ada');scroll('Invented Ada');tap('Invented Ada');scroll('Edit');tap('Edit')
-        scroll('Note input');write('Note input',note);back();scroll('Save');tap('Save')
+        scroll('Note input');write('Note input',note);hide_keyboard();scroll('Save');tap('Save')
     try:
         adb('logcat','-c');adb('shell','cmd','uimode','night','no');adb('shell','settings','put','system','font_scale','1.0')
-        launch();find('Username');write('Username','alice');write('Passphrase','alice-pass');back();tap('Sign in');find('Uploads off')
+        launch();find('Username');write('Username','alice');write('Passphrase','alice-pass');hide_keyboard();tap('Sign in');find('Uploads off')
         wait(lambda:read('hmtrip/complete.json') and read('hmtree/complete.json'))
         storage();find('HMTrip');find('HMTree');find('Web pages')
         wait(lambda:shown(beside('HMTrip')) and beside('HMTrip')!='0 B')
@@ -69,7 +72,7 @@ def run(env):
         back();find('Online only, 1 change not sent');assert beside('HMTree')=='0 B'
         passed('one-copy-goes-the-other-and-the-waiting-change-stay')
         adb('shell','am','force-stop',package);launch();find('HMTree',timeout=70);find('Online only')
-        tap('HMTree');find('Pending changes (1)');home()
+        tap('HMTree');tap('Account menu');find('Pending changes (1)');back();home()
         mark=len(requests);online();tap('Refresh apps')
         wait(lambda:not waiting('hmtree'));assert fixture['data']['hmtree']['person'][0]['note']=='Written before the removal'
         wait(lambda:pulls('hmtrip',mark))

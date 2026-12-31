@@ -85,4 +85,5 @@ Reconnect and check that the server applies the edit once. Repeat with a concurr
 check that the user can resolve the conflict.
 
 Run `./scripts/test-emulator --scenario offline` and `./scripts/test-emulator --scenario storage`.
+The storage scenario checks that HMTree’s Account menu still lists a pending edit after its offline copy is removed and the app restarts.
 Check background scheduling separately on a physical device.
