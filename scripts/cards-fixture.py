@@ -1,5 +1,5 @@
 """HMCards with invented cards: the shape of hmcards/views.py, its first photo refused, every write recorded."""
-import json, struct, threading, zlib
+import copy, json, struct, threading, zlib
 from urllib.parse import parse_qs, urlsplit
 
 LANGUAGES = ['English', 'German', 'Japanese']; VARIANTS = ['normal', 'holo', 'reverse holo', 'first edition']
@@ -17,7 +17,7 @@ def configure(mock, requests):
     def field(key, type_, role=None, **more): return {'key': key, 'type': type_, 'label': word(key.capitalize()), **({'role': role} if role else {}), **more}
     head = [field('title', 'text', 'title'), field('thumb', 'image', 'thumb'), field('picture', 'image')]
     card = [field('alongside', 'text'), field('set', 'text'), field('number', 'text'), field('language', 'enum', choices=LANGUAGES), field('variant', 'enum', choices=VARIANTS),
-            *[field(k, 'text') for k in ['shown_as', 'value', 'value_note', 'types', 'height', 'weight', 'evolution', 'description']], field('place', 'geo')]
+            *[field(k, 'text') for k in ['shown_as', 'value', 'value_note', 'types', 'height', 'weight', 'evolution', 'description']], field('place', 'geo'), field('variants', 'enum', choices=VARIANTS, many=True)]
     pick = [{'key': 'language', 'type': 'enum', 'label': 'Language', 'choices': LANGUAGES}, {'key': 'variant', 'type': 'enum', 'label': 'Variant', 'choices': VARIANTS}]
     views = {'schema': 'hm-views/1', 'entities': [
         {'kind': 'scan', 'title': word('Scan'), 'icon': 'search', 'list': {'path': 'api/hm/scans', 'page': 'none', 'preview': 'picture'}, 'detail': {'path': 'api/hm/scans/{id}'},
@@ -25,6 +25,7 @@ def configure(mock, requests):
                     field('state', 'enum', choices=['matches', 'unsure', 'none', 'retake', 'confirmed', 'saved']), *card, field('card', 'ref', of='card')],
          'layouts': ['custom:hmcards.scan', 'list'], 'actions': [
             {'id': 'new', 'method': 'POST', 'path': 'api/hm/items/scan', 'label': word('Scan a card'), 'form': [{'key': 'photo', 'type': 'file', 'label': 'Photo', 'accepts': ['image/jpeg'], 'max_bytes': 15728640}, {'key': 'place', 'type': 'string', 'label': 'Place'}]},
+            {'id': 'change', 'method': 'PATCH', 'path': 'api/hm/items/scan/{id}', 'label': word('Change'), 'form': pick, 'when': {'state': ['confirmed']}},
             {'id': 'collect', 'method': 'POST', 'path': 'api/hm/items/collect/{id}', 'label': word('Add to a collection'), 'form': [{'key': 'child', 'type': 'item', 'of': 'child', 'label': 'Collection'}], 'when': {'state': ['confirmed']}},
             {'id': 'delete', 'method': 'DELETE', 'path': 'api/hm/items/scan/{id}', 'label': word('End')}]},
         {'kind': 'match', 'title': word('Matches'), 'icon': 'check', 'detail': {'path': 'api/hm/matches/{id}'},
@@ -37,18 +38,25 @@ def configure(mock, requests):
          'fields': [*head, field('line', 'text', 'subtitle'), field('child', 'ref', of='child', many=True), *card], 'layouts': ['list'], 'actions': []},
         {'kind': 'child', 'title': word('Children'), 'icon': 'people', 'list': {'path': 'api/hm/items/child', 'page': 'none'}, 'detail': {'path': 'api/hm/items/child/{id}'},
          'fields': [field('name', 'text', 'title'), field('cards', 'number'), field('order', 'number')], 'layouts': ['list'], 'actions': []}]}
+    # An HMCards before 0.08.0: nothing is changed on a result, so language and variant are asked for.
+    older = copy.deepcopy(views); older['entities'][0]['actions'] = [a for a in older['entities'][0]['actions'] if a['id'] != 'change']
     mock.STAGE_MAX_BYTES = 15 * 1024 * 1024  # As HMCards; the demo's own limit is smaller than a photo.
     mock.DEMO_CONTRACT.update(contract='2.30', app='hmcards', name='HMCards', entities=['scan', 'match', 'card', 'child'], views='api/hm/views',
                               ingest={'url': 'api/v1/ingest', 'accepts': ['application/pdf'], 'hints': ['card'], 'into': ['card']},
                               sync={'url': 'api/hm/sync', 'kinds': ['card', 'child'], 'stage': 'api/v1/stage'})
-    state = {'scans': [], 'count': 0, 'rev': 2, 'only': None,
+    state = {'scans': [], 'count': 0, 'rev': 2, 'only': None, 'older': False, 'certain': False,
              'rows': {f'hm://hmcards/child/{n}': (n, {'id': str(n), 'name': name, 'cards': 0, 'order': n}) for n, name in enumerate(['Invented Anna', 'Invented Ben'], 1)}, 'photos': [], 'mutex': threading.RLock()}
     def picture(n): return {'thumb': f'api/hm/picture/{n}.png', 'picture': f'api/hm/picture/{n}.png'}
     def match(scan, n, title): return {'id': f'{scan}-{n}', 'title': title, 'line': f'Invented set · {n}/99', 'alongside': 'Invented Karte' if n == 1 else None,
                                        'language': 'German', 'scan': 'hm://hmcards/scan/' + scan, **picture(n)}
     def rows(kind): return [i for u, (_, i) in state['rows'].items() if f'/{kind}/' in u]
     def scan_of(id_): return next((s for s in state['scans'] if s['id'] == id_), None)
-    originals = {m: getattr(mock.H, 'do_' + m) for m in ['GET', 'POST', 'DELETE']}
+    originals = {m: getattr(mock.H, 'do_' + m) for m in ['GET', 'POST', 'PATCH', 'DELETE']}
+
+    def result(scan, n, language, variant):
+        scan.update(picture(n), state='confirmed', title={1: 'Invented Fox', 2: 'Invented Fox star'}[n], message='Not in a collection yet.', set='Invented set', number=f'{n}/99', language=language, variant=variant,
+                    variants=['normal', 'reverse holo'], value='€14.50' if variant == 'reverse holo' else '€12.30', value_note='An invented note.', description='An invented fox with three tails.', types='Fire', height='0.6 m')
+        return scan
 
     def handle(handler, method):
         url = urlsplit(handler.path); q = {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -62,7 +70,7 @@ def configure(mock, requests):
 
     def answer(handler, method, parts, q):
         if method == 'GET':
-            if parts == ['views']: return handler.send(200, views)
+            if parts == ['views']: return handler.send(200, older if state['older'] else views)
             if parts[0] == 'picture': return handler.send(200, picture_bytes(int(parts[1].split('.')[0])), 'image/png')
             if parts == ['scans']: return handler.send(200, {'items': list(reversed(state['scans'])), 'next': None})
             if parts[0] == 'scans' and scan_of(parts[1]): return handler.send(200, scan_of(parts[1]))
@@ -89,14 +97,16 @@ def configure(mock, requests):
                 fresh = {'id': f"s{state['count']}", 'at': f"2026-12-24T10:00:0{state['count']}Z", 'title': 'Card', 'state': 'retake' if again else 'unsure',
                          'place': dict(zip(['lat', 'lon'], map(float, body['place'].split(',')))) if 'place' in body else None,
                          'message': 'The invented photo is too dark.' if again else 'Invented lead: check the number.'}
+                if state['certain']: result(fresh, 1, 'German', 'normal')
                 state['scans'].append(fresh); return handler.send(201, fresh)
             if method == 'POST' and parts[:2] == ['items', 'match']:
                 id_, n = parts[2].split('-')
-                if set(body) != {'language', 'variant'}: return handler.send(400, {'error': 'Unexpected choice'})
-                scan = scan_of(id_)
-                scan.update(picture(int(n)), state='confirmed', title='Invented Fox star', message='Confirmed.', set='Invented set', number='2/99', language=body['language'], variant=body['variant'],
-                            value='about €12.30, 2026-12-23', value_note='An approximate value from an invented source.', description='An invented fox with three tails.', types='Fire', height='0.6 m')
-                return handler.send(200, scan)
+                if set(body) != ({'language', 'variant'} if state['older'] else set()): return handler.send(400, {'error': 'Unexpected choice'})
+                return handler.send(200, result(scan_of(id_), int(n), body.get('language', 'German'), body.get('variant', 'normal')))
+            if method == 'PATCH' and parts[:2] == ['items', 'scan'] and scan_of(parts[2]):
+                scan = scan_of(parts[2])
+                if scan['state'] != 'confirmed' or not body or set(body) - {'language', 'variant'}: return handler.send(409, {'error': 'Nothing to change'})
+                return handler.send(200, result(scan, int(scan['number'].split('/')[0]), body.get('language', scan['language']), body.get('variant', scan['variant'])))
             if method == 'POST' and parts[:2] == ['items', 'collect']:
                 scan = scan_of(parts[2]); state['rev'] += 1; scan.update(state='saved', card='hm://hmcards/card/7', message='In a collection.')
                 saved = {'id': '7', 'title': scan['title'], 'line': 'Invented set · 2/99', 'child': ['hm://hmcards/child/' + body['child']], **picture(2), 'set': scan['set'], 'number': scan['number'], 'value': scan['value'], 'place': scan['place']}

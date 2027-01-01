@@ -1,4 +1,5 @@
-"""HMCards' card scan: a refused photo, matches, search, language and variant, value, collection, camera. Invented cards only."""
+"""HMCards' card scan: a refused photo, matches, search, value, language and variant, another card, collection, camera; and an HMCards
+before 0.08.0, which asks for language and variant. Invented cards only."""
 import re, subprocess, time
 
 PHOTO = '''import Foundation
@@ -64,15 +65,22 @@ def run(env):
     assert requests[-1]=={'kind':'cardMatches','scan':'s2','q':'otter'} or any(r.get('q')=='otter' and r['scan']=='s2' for r in requests if r.get('kind')=='cardMatches')
     assert 'Invented Fox' not in labels();tap('Name or number');wait(lambda:editor().get('focused')=='true','the focused search field');adb('shell','input','keyevent','123',*['67']*10);wait(lambda:'otter' not in (editor().get('text') or ''),'the empty search field');back();press('Search');find('Invented Fox')
     passed('matches-carry-no-value-and-a-search-stays-within-the-scan')
-    sent=len(writes());press('Invented Fox star');find('Holo');press('Confirm');time.sleep(1.5);assert len(writes())==sent and 'Holo' in labels(),'Confirmed without a variant'
-    back();find('Which one is it?');press('Invented Fox star');press('English');press('Holo');capture('confirm-light');press('Confirm');find('about €12.30, 2026-12-23')
-    assert writes()[sent:]==[('POST','items/match/s2-2',{'language':'English','variant':'holo'})],writes()
-    found=labels();assert 'Invented set · 2/99 · English · Holo' in found and 'Which one is it?' not in found,found;capture('value-light')
-    # The picture and the facts wait in closed folds, and nothing asks for the next card.
-    about='An invented fox with three tails.';assert about not in found and 'Scan the next card' not in found,found
+    # One tap is the whole answer: language and variant come filled in, and no question is left.
+    sent=len(writes());press('Invented Fox star');scroll('€12.30');found=labels()
+    assert writes()[sent:]==[('POST','items/match/s2-2',{})] and not {'Confirm','Which one is it?','Picture'} & set(found) and 'Invented set · 2/99' in found,(writes()[sent:],found)
+    assert found.count('Invented Fox star')>1,'The picture is not on the page';capture('value-light')
+    def top(text):return int(re.findall(r'\d+',node_of(lambda n:text in (n.get('text'),n.get('content-desc'))).get('bounds'))[1])
+    def change(name,now,to):press(f'{name}: {now}');find(to);capture('menu-'+name.lower());assert 'First edition' not in labels(),labels();tap(to);wait(lambda:f'{name}: {to}' in labels(),f'{name} {to}')
+    assert top('Invented Fox star')<top('€12.30')
+    change('Language','German','English');change('Variant','Normal','Reverse holo');wait(lambda:'€14.50' in labels(),'the price of the variant');capture('changed-light')
+    assert writes()[sent+1:]==[('PATCH','items/scan/s2',{'language':'English'}),('PATCH','items/scan/s2',{'variant':'reverse holo'})],writes()[sent:]
+    # The facts wait in a closed fold.
+    about='An invented fox with three tails.';assert about not in labels(),labels()
     press('About this card');wait(lambda:about in labels(),'the facts');capture('about-light');press('About this card');wait(lambda:about not in labels(),'the closed facts')
-    press('Picture');wait(lambda:labels().count('Invented Fox star')>1,'the picture');capture('picture-light');press('Picture')
-    passed('a-value-appears-only-after-card-language-and-variant-are-confirmed')
+    passed('one-tap-gives-the-price-and-language-and-variant-are-changed-on-it')
+    sent=len(writes());press('Another card');find('Which one is it?');capture('another-light');back();scroll('€14.50');press('Another card');find('Which one is it?');press('Invented Fox star');scroll('€12.30')
+    assert writes()[sent:]==[('POST','items/match/s2-2',{})],writes()[sent:]
+    passed('another-card-shows-the-other-matches-and-back-keeps-the-result')
     sent=len(writes());scroll('Add to a collection');scroll('Invented Anna');scroll('Invented Ben');assert editor() is None,'A collection can still be typed';capture('collect-light');tap('Invented Ben')
     scroll('Open in the collection')
     assert writes()[sent:]==[('POST','items/collect/s2',{'child':'2'})],writes()[sent:]
@@ -82,7 +90,7 @@ def run(env):
     tap('Invented Ben');find('Invented Fox star');assert not any(x.startswith('Collection') for x in labels()),labels();capture('child-light')
     tap('Invented Anna');wait(lambda:'Invented Fox star' not in labels(),'the other child');tap('Scans');scroll('Last scans');found=labels()
     passed('each-child-is-a-tab-with-their-own-cards')
-    found=labels();assert 'about €12.30, 2026-12-23' in found,found;capture('recent-light')
+    found=labels();assert '€12.30' in found,found;capture('recent-light')
     sent=len(writes());press('The invented photo is too dark.');press('End')
     time.sleep(1);assert len(writes())==sent,'Ended without asking'
     capture('end-asks-light');tap('Delete');wait(lambda:len(writes())==sent+1,'the scan ends');assert writes()[-1][:2]==('DELETE','items/scan/s1')
@@ -110,6 +118,8 @@ def run(env):
     camera(True);find('Which one is it?',timeout=60);assert len(state['photos'])==scans+1 and state['photos'][-1]['data'][:2]==b'\xff\xd8' and b'Exif' not in state['photos'][-1]['data'];assert not kept(),kept()
     assert [w for w in writes() if w[1]=='items/scan'][-1][2]=={} and len(asked)==1,'A refused place was sent or asked for again'
     passed('the-camera-app-takes-the-photo-and-its-file-is-gone-after-it')
+    back();scroll('Last scans');state['certain']=True;choose_photo();scroll('€12.30');assert 'Which one is it?' not in labels(),labels();state['certain']=False
+    passed('a-certain-card-asks-nothing')
     back();scroll('Last scans');mode=adb('shell','settings','get','secure','location_mode').decode().strip()
     for name in ['ACCESS_COARSE_LOCATION','ACCESS_FINE_LOCATION']:adb('shell','pm','grant',package,'android.permission.'+name)
     adb('shell','settings','put','secure','location_mode','3');adb('emu','geo','fix','2.25','-1.5')
@@ -117,15 +127,16 @@ def run(env):
     finally:adb('shell','settings','put','secure','location_mode',mode)
     place=[w for w in writes() if w[1]=='items/scan'][-1][2].get('place');assert place and [round(float(x),1) for x in place.split(',')]==[-1.5,2.2] or place=='-1.50000,2.25000',place
     passed('a-camera-photo-carries-the-phones-place-and-a-refusal-stops-nothing')
+    last=state['scans'][-1]['id']
     font=adb('shell','settings','get','system','font_scale').decode().strip()
     # The words follow the language of the person's HMC account, read at sign-in.
-    state['only']='1';env['faults']['language']='de';adb('shell','pm','clear',package);launch();find('Username');write('Username','alice');write('Passphrase','alice-pass');back();tap('Sign in');find('HMCards')
+    state['only']='1';state['older']=True;env['faults']['language']='de';adb('shell','pm','clear',package);launch();find('Username');write('Username','alice');write('Passphrase','alice-pass');back();tap('Sign in');find('HMCards')
     adb('shell','cmd','uimode','night','yes');adb('shell','settings','put','system','font_scale','2.0');time.sleep(3)
     try:
         tap('HMCards');wait(lambda:'Invented Anna' in labels(),'the own tab');assert 'Invented Ben' not in labels();capture('start-dark-large-german');tap('Scans');find('Letzte Scans');press('Invented lead: check the number.')
         find('Welche ist es?');capture('matches-dark-large-german');press('Invented Fox star');press('Deutsch');press('Erste Edition');scroll('Bestätigen');capture('confirm-dark-large-german')
-        sent=len(writes());press('Bestätigen');scroll('about €12.30, 2026-12-23');assert writes()[sent:]==[('POST','items/match/s4-2',{'language':'German','variant':'first edition'})],writes()[sent:]
-        capture('value-dark-large-german');scroll('Auf der Karte zeigen');scroll('Beenden');sent=len(writes());press('Zu meiner Sammlung');scroll('In der Sammlung öffnen');assert writes()[sent:]==[('POST','items/collect/s4',{'child':'1'})],writes()[sent:]
-        passed('german-words-in-dark-at-the-largest-text-reach-every-control')
+        sent=len(writes());press('Bestätigen');scroll('Invented set · 2/99 · Deutsch · Erste Edition');scroll('€12.30');assert writes()[sent:]==[('POST',f'items/match/{last}-2',{'language':'German','variant':'first edition'})],writes()[sent:]
+        capture('value-dark-large-german');scroll('Auf der Karte zeigen');scroll('Beenden');sent=len(writes());press('Zu meiner Sammlung');scroll('In der Sammlung öffnen');assert writes()[sent:]==[('POST',f'items/collect/{last}',{'child':'1'})],writes()[sent:]
+        passed('german-words-in-dark-at-the-largest-text-reach-every-control-and-an-older-hmcards-asks-as-before')
     finally:
         adb('shell','settings','put','system','font_scale','1.0' if font=='null' else font);adb('shell','cmd','uimode','night','no')

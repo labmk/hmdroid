@@ -319,7 +319,7 @@
     <string name="cards_first">Первое издание</string>
     <string name="cards_variant_help">Холо: блестит картинка. Реверс-холо: блестит всё, кроме картинки. Первое издание: маленькая 1 рядом с картинкой.</string>
     <string name="cards_open">Открыть в коллекции</string>
-    <string name="cards_picture">Картинка</string>
+    <string name="cards_other">Другая карта</string>
     <string name="cards_about">Об этой карте</string>
     <string name="cards_mine">В мою коллекцию</string>
     <string name="cards_nobody">В семье пока нет детей. Администратор добавляет людей в HMC.</string>
