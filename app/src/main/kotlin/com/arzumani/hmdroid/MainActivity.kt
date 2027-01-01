@@ -186,10 +186,10 @@ class MainActivity : ComponentActivity() {
         CompositionLocalProvider(LocalBarHost provides host) { AppWebHome(model, section, accent, dark) }
         return
     }
-    // A page that draws the shared bars has the whole screen; every other page keeps HMC's header.
+    // Pages with shared bars or a full-screen game layout use the entire content area.
     val density = LocalDensity.current.density
     val pageBars = remember(model.screen == Screen.WEB, model.webDestination, model.selected) { WebBars(hides = false, density) }
-    val bare = model.screen == Screen.WEB && pageBars.page != null && model.error == null
+    val bare = model.screen == Screen.WEB && pageBars.presentation.fillsScreen && model.error == null
     val photoGallery = model.screen == Screen.NATIVE && model.native?.let {
         it.isPhotoGallery && it.page.item == null && it.draft == null && it.extra == null && it.page.pane == "content"
     } == true
