@@ -11,7 +11,7 @@
 - The app uses the language of your HMC account (English, German or Russian), else the phone's language, else English.
 - In native forms, field names, hints and choices appear in that language when the app provides translations.
 - The refresh credential is stored encrypted with Android Keystore, tied to your server, and kept out of backups.
-- Sign out removes that account's offline copy and drafts.
+- In the **Account menu**, tap **Sign out** and confirm. Signing out removes that account's offline copy and drafts.
 
 ## Open an app and move around
 
@@ -66,6 +66,7 @@ The shortcut exists only when a destination app declares scanning.
 
 - HMFoto: headings, search, favorites, labels, places, people and a viewer. Open a person to find photographs they appear in. Albums show server collections in order with
   covers and counts.
+- To make an album, tap **Select** in Photographs, choose at least one photo, then tap **New album** and enter a title.
 - Save a picture to the phone, share a private original, delete on the device, or free up space.
 - Albums reuse pictures already on the phone when their SHA-256 matches. Other originals are stored once in the
   app's private storage. The app only reads your library; it adds no media permission for albums.

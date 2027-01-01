@@ -1,5 +1,6 @@
 package com.arzumani.hmdroid
 
+import android.app.AlertDialog
 import android.graphics.Bitmap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -55,6 +56,7 @@ private val TILE = RoundedCornerShape(12.dp)
 /** The same in every app; inside one, also what keeps its content fresh. */
 @Composable internal fun AccountMenu(model: SessionModel, ink: Color, muted: Color, raised: Color, outline: Color, app: NativeViewsModel? = null) {
     var shown by remember { mutableStateOf(false) }
+    var confirmingSignOut by remember { mutableStateOf(false) }
     val label = stringResource(R.string.account_menu); val context = androidx.compose.ui.platform.LocalContext.current
     Box {
         Box(Modifier.size(48.dp).clickable(enabled = !model.busy, role = Role.Button) { shown = true }.semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
@@ -88,8 +90,25 @@ private val TILE = RoundedCornerShape(12.dp)
                     }
                     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(outline))
                 }
-                Action(stringResource(R.string.sign_out), ink, !model.busy) { shown = false; model.signOut() }
+                Action(stringResource(R.string.sign_out), ink, !model.busy) {
+                    shown = false
+                    confirmingSignOut = true
+                }
             }
+        }
+    }
+    if (confirmingSignOut) DisposableEffect(context) {
+        val dialog = AlertDialog.Builder(context)
+            .setTitle(R.string.sign_out_question)
+            .setMessage(R.string.sign_out_note)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.sign_out) { _, _ -> model.signOut() }
+            .create()
+        dialog.setOnDismissListener { confirmingSignOut = false }
+        dialog.show()
+        onDispose {
+            dialog.setOnDismissListener(null)
+            dialog.dismiss()
         }
     }
 }

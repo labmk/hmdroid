@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="sign_out">Abmelden</string>
+    <string name="sign_out_question">Von HMC abmelden?</string>
+    <string name="sign_out_note">Zum erneuten Anmelden brauchst du deine Passphrase.</string>
+    <string name="cancel">Abbrechen</string>
+    <string name="albums_choose_photo">Wähle mindestens ein Foto.</string>
     <string name="tree_person_actions">Aktionen zur Person</string>
     <string name="tree_clear_selection">Auswahl aufheben</string>
     <string name="tree_choose_relation">Wählen Sie zuerst die Beziehung</string>

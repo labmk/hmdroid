@@ -44,6 +44,6 @@ def run(env):
     assert of('wallpaperRead')[0]=={'kind':'wallpaperRead','w':int(size[1]),'h':int(size[2]),'source':'demo/winter'};wait(lambda:wallpaper()!=before,'the wallpaper changed')
     passed('the-wallpaper-comes-from-the-chosen-album-in-the-size-of-the-screen')
     if 'Refresh apps' not in labels():launch();find('Refresh apps')
-    tap('Sign out');find('Username');host();find('Sign in to HMC');assert not any('Invented' in x for x in labels())
+    env['sign_out']();host();find('Sign in to HMC');assert not any('Invented' in x for x in labels())
     assert b'feed.json' not in adb('shell','run-as',package,'ls','no_backup/widgets',check=False) and 'wallpaper' not in adb('shell','run-as',package,'cat','shared_prefs/widgets.xml',check=False).decode()
     passed('signing-out-clears-the-widgets-and-stops-the-wallpaper')

@@ -36,6 +36,8 @@
     <string name="hold_to_show">Удерживайте, чтобы показать пароль</string>
     <string name="sign_in">Войти</string>
     <string name="sign_out">Выйти</string>
+    <string name="sign_out_question">Выйти из HMC?</string>
+    <string name="sign_out_note">Чтобы войти снова, понадобится парольная фраза.</string>
     <string name="working">Выполняется…</string>
     <string name="connecting">Подключение…</string>
     <string name="https_default">Если префикс адреса не указан, используется HTTPS.</string>
@@ -197,6 +199,7 @@
     <string name="native_next_photo">Следующее фото</string>
     <string name="native_photo_preview">Просмотр фотографии</string>
     <string name="native_photo_select">Выбрать</string>
+    <string name="albums_choose_photo">Выберите хотя бы одно фото.</string>
     <string name="trip_archived">В архиве</string>
     <string name="trip_start">Новая поездка</string>
     <string name="trip_kit">PDF-комплект</string>

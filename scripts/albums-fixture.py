@@ -23,7 +23,9 @@ def configure(mock, root, requests):
         'list':{'path':'api/hm/items','page':'cursor','preview':'preview'}, 'detail':{'path':'api/hm/items/{id}'},
         'gallery':{'columns':[2,3],'tile':'square'},'fields':[
             {'key':'description','type':'text','role':'title'}, {'key':'thumb','type':'image','role':'thumb'},
-            {'key':'preview','type':'image'}, {'key':'file','type':'image'}], 'actions':[]}
+            {'key':'preview','type':'image'}, {'key':'file','type':'image'}], 'actions':[
+            {'id':'album-new','label':{'en':'New album'},'method':'POST','path':'api/hm/collections/new','many':True,
+             'form':[{'key':'title','type':'string','label':'Title','labels':{'en':'Title'}}]}]}
     collection = {'kind':'collection','title':{'en':'Albums'},'icon':'collection',
         'list':{'path':'api/hm/collections','page':'cursor'},'detail':{'path':'api/hm/collections/{id}'},
         'fields':[{'key':'title','type':'text','role':'title','label':{'en':'Title'}},
@@ -51,6 +53,7 @@ def configure(mock, root, requests):
             fixture['rev']=4;fixture['changes']['20']={'uri':'hm://hmfoto/collection/20','rev':4,'deleted':True}
     fixture.update(republish=republish,tombstone=tombstone)
     original=mock.H.do_GET
+    original_post=mock.H.do_POST
     def get(handler):
         url=urlsplit(handler.path);path=url.path;q={k:v[0] for k,v in parse_qs(url.query).items()}
         if path=='/_hmc/api/apps':
@@ -77,4 +80,19 @@ def configure(mock, root, requests):
             return handler.send(200,{'items':[c['item'] for id,c in sorted(fixture['changes'].items(),reverse=True) if not c.get('deleted')],'next':None})
         return handler.send(404,{'error':'No invented album route'})
     mock.H.do_GET=get
+    def post(handler):
+        if handler.path != '/demo/api/hm/collections/new':
+            return original_post(handler)
+        if not handler.identity():
+            return handler.send(401, {'error':'unauthenticated'})
+        body = handler.body()
+        requests.append({'kind':'newAlbum','path':handler.path,'body':body})
+        ids, title = body.get('ids'), body.get('title')
+        if not ids or any(item not in fixture['files'] for item in ids) or not title:
+            return handler.send(400, {'error':'Choose at least one photo and enter a title.'})
+        with fixture['mutex']:
+            fixture['rev'] += 1
+            fixture['changes']['30'] = change('30', fixture['rev'], ids, title)
+        return handler.send(204, b'')
+    mock.H.do_POST=post
     return fixture

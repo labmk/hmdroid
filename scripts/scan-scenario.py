@@ -110,6 +110,6 @@ def run(env):
     assert any(r.get('kind')=='uploadPart' for r in requests)
     tap('Undo');find('Undone');assert mock.HMC_RECEIPTS[-1]['result']=='undone';tap('Done')
     passed('parts-second-app-name-exact-pdf-and-undo-both-transfers')
-    env['launch']();find('Account menu');tap('Sign out');find('Username');wait(lambda:'id=document-scan' not in shortcuts())
+    env['launch']();find('Account menu');env['sign_out']();wait(lambda:'id=document-scan' not in shortcuts())
     (out/'shortcuts-signed-out.txt').write_text(shortcuts())
     passed('signout-removes-scan-shortcut')

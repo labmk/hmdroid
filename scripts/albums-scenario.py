@@ -108,3 +108,30 @@ def run(env):
     evidence.update(permissionLossCameraDownloads=len(camera_downloads),restoredGrantPrivateBlobs=blobs())
     (out/'albums-evidence.json').write_text(json.dumps(evidence,indent=2)+'\n')
     passed('permission-loss-private-recovery-once-and-restored-device-reference-without-prompt')
+
+    home(); tap('HMFoto'); find('Invented photograph 1')
+    tap('Select'); find('0 selected'); tap('New album')
+    find('Choose at least one photo.')
+    capture('new-album-needs-a-photo')
+    tap('OK'); find('0 selected')
+    assert not any(row['kind'] == 'newAlbum' for row in env['requests'])
+    passed('new-album-without-photos-explains-how-to-continue')
+
+    tap('Invented photograph 1'); find('1 selected'); tap('New album')
+    write('Title input', 'Invented new album')
+    adb('shell', 'input', 'keyevent', '4')
+    env['scroll_to']('Save'); tap('Save'); find('Photographs')
+    writes = [row for row in env['requests'] if row['kind'] == 'newAlbum']
+    assert writes == [{'kind':'newAlbum','path':'/demo/api/hm/collections/new',
+                       'body':{'title':'Invented new album','ids':['1']}}], writes
+    tap('Albums'); tap('Sync now'); find('Invented new album')
+    passed('new-album-submits-the-selected-photo-and-appears-in-albums')
+
+    adb('shell', 'settings', 'put', 'system', 'font_scale', '2.0')
+    find('Account menu'); env['ask_sign_out']()
+    find('You need your passphrase to sign in again.')
+    capture('sign-out-confirmation-large-dark')
+    adb('shell', 'input', 'keyevent', '4')
+    find('Invented new album')
+    env['sign_out']()
+    passed('sign-out-from-hmfoto-can-be-dismissed-or-confirmed')

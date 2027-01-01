@@ -619,10 +619,6 @@ fetch('/_hmc/api/refresh',{{method:'POST',headers:{{'Content-Type':'application/
             time.sleep(.3)
         raise AssertionError("UI element unavailable: " + label)
     def tap(label, stable=True, **filters):
-        # An open app keeps its header for the app; signing out is on Home.
-        if label == "Sign out" and not any(n.get("text") == label for n in tree().iter("node")):
-            if not any(n.get("content-desc") == "Account menu" for n in tree().iter("node")): tap("HMC home")
-            tap("Account menu")
         # Under the shared bars what keeps an app fresh is in the account menu.
         if label in ["Reload", "Sync now"]:
             shown = {n.get("text") or n.get("content-desc") for n in tree().iter("node")}
@@ -638,6 +634,16 @@ fetch('/_hmc/api/refresh',{{method:'POST',headers:{{'Content-Type':'application/
             else: raise AssertionError("Control geometry did not settle: " + label)
         values = list(map(int, re.findall(r"\d+", node.attrib["bounds"]))); x, y = (values[0]+values[2])//2, (values[1]+values[3])//2
         adb("shell", "input", "tap", str(x), str(y))
+    def ask_sign_out():
+        if not any(node.get("content-desc") == "Account menu" for node in tree().iter("node")):
+            tap("HMC home")
+        tap("Account menu")
+        tap("Sign out")
+        find("Sign out of HMC?")
+    def sign_out():
+        ask_sign_out()
+        tap("Sign out")
+        find("Username")
     def scroll_to(label, **filters):
         height = int(re.search(r"\d+x(\d+)", adb("shell", "wm", "size").decode()).group(1))
         direction = 1
@@ -865,11 +871,11 @@ fetch('/_hmc/api/refresh',{{method:'POST',headers:{{'Content-Type':'application/
             assert not adb("shell", "run-as", PACKAGE, "ls", original, check=False).strip()
             assert len(native_uploads()) == count_before_remove
             passed("permanent-refusal-retains-bytes-for-explicit-retry-or-local-removal")
-            tap("Home"); tap("Sign out"); find("Username")
+            tap("Home"); sign_out()
             sign_in("bob"); tap("Uploads off"); assert not any(node.get("text") in ["sent.txt", "uncertain.txt"] for node in tree().iter("node"))
             assert not any(row["user"] == "bob" for row in native_uploads())
             passed("account-partition-and-logout-pause")
-            tap("Home"); tap("Sign out"); sign_in()
+            tap("Home"); sign_out(); sign_in()
             passage = "Invented_timetable_Monday_9:00"; sent = len(native_uploads())
             adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.ShareActivity", "-a", "android.intent.action.SEND", "-t", "text/plain", "--es", "android.intent.extra.TEXT", passage)
             find("Send reviewed files")
@@ -1508,7 +1514,7 @@ precondition(properties[kCGImagePropertyGPSDictionary] != nil)
             gallery_profile(height)
 
             # The pinned mock mounts one demo app at a time. Switch its declaration between sign-ins.
-            tap("Sign out"); find("Username")
+            sign_out()
             meme = {
                 "kind": "meme", "title": {"en": "Memes"}, "icon": "meme", "layouts": ["gallery"],
                 "gallery": {"columns": [1, 2], "tile": "whole"},
@@ -2085,7 +2091,7 @@ precondition(properties[kCGImagePropertyGPSDictionary] != nil)
             passed("release-themes-and-large-text-controls")
             adb("shell", "am", "force-stop", PACKAGE); launch(); find("HMdemo")
             passed("release-process-restart-encrypted-session")
-            tap("Sign out"); find("Username"); passed("release-native-logout")
+            sign_out(); passed("release-native-logout")
             web = [x for x in requests if x["kind"] == "web"]
             assert web and all(x["authenticated"] and x["accessCookie"] and not x["refreshCookie"] for x in web)
             assert not any(x["kind"] == "foreign" for x in requests)
@@ -2237,7 +2243,14 @@ precondition(properties[kCGImagePropertyGPSDictionary] != nil)
             mock.TEST["badge_fail"] = False
             tap("Refresh apps"); find("Waiting in your apps: 3")
             passed("home-refresh-coalesces-with-stable-tiles-and-server-counts")
-            tap("Sign out"); find("Username")
+            credential = adb("shell", "run-as", PACKAGE, "sh", "-c", "'cat no_backup/sessions/*.refresh'")
+            ask_sign_out()
+            find("You need your passphrase to sign in again.")
+            tap("Cancel")
+            find("Refresh apps"); find("HMdemo")
+            assert credential == adb("shell", "run-as", PACKAGE, "sh", "-c", "'cat no_backup/sessions/*.refresh'")
+            passed("cancel-sign-out-keeps-the-current-session")
+            sign_out()
             remains = adb("shell", "run-as", PACKAGE, "ls", "no_backup/sessions")
             assert not remains.strip(); passed("logout-clears-native-credential")
             write("Username", "bob"); write("Passphrase", "bob-pass"); adb("shell", "input", "keyevent", "4"); tap("Sign in"); find("Uploads off")
@@ -2313,7 +2326,7 @@ precondition(properties[kCGImagePropertyGPSDictionary] != nil)
             "probeAPKHash": probe_sha, "hierarchyDriver": "persistent-android-UiAutomation",
             "apkSHA256": apk_sha, "finalApkSHA256": hashlib.sha256(apk.read_bytes()).hexdigest(), "cases": cases, "requests": requests,
             "runtimePassed": result == 0, "passed": result == 0 and not subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip()}
-        required_counts = {"launcher": 26, "release": 8, "uploads": 19, "native-views": 26, "attention": 11, "gallery": 19, "trip": 16, "offline": 24, "scan": 8, "albums": 8, "catalogue": 2, "recovery": 2, "device-delete": 2, "receipts": 2, "recovery-link": 2, "sync-board": 8, "corrections": 8, "news": 5, "follow": 6, "archive": 9, "widgets": 7, "calendar": 13, "cards": 9, "finance": 9, "style": 3, "storage": 8}
+        required_counts = {"launcher": 27, "release": 8, "uploads": 19, "native-views": 26, "attention": 11, "gallery": 19, "trip": 16, "offline": 24, "scan": 8, "albums": 11, "catalogue": 2, "recovery": 2, "device-delete": 2, "receipts": 2, "recovery-link": 2, "sync-board": 8, "corrections": 8, "news": 5, "follow": 6, "archive": 9, "widgets": 7, "calendar": 13, "cards": 9, "finance": 9, "style": 3, "storage": 8}
         report["requiredCaseCount"] = required_counts[args.scenario]
         report["passed"] = report["runtimePassed"] and args.trip_only is None and not args.profile_only and not any(r.get("kind") == "fixtureError" for r in requests) and len(cases) == report["requiredCaseCount"] and all(v == "passed" for v in cases.values()) and not report["dirty"] and report["revision"] == report["finalRevision"] and report["apkSHA256"] == report["finalApkSHA256"]
         (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")

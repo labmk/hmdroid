@@ -97,7 +97,7 @@ import java.util.Locale
     FloatingBars(palette, state, model.photoTitle, if (pushed) model.photoContext else dates[place]?.takeIf { pictures && state.tuck.pastTop } ?: name,
         sections = if (pushed) emptyList() else model.photoSections, section = section, open = model::openPhotoSection, back = if (pushed) ({ model.goBack() }) else null,
         ruled = !pictures, options = options, filtered = filtered, enabled = !model.busy,
-        selection = if (canSelect || model.selecting) BarSelection(model.selecting, model.selection.size, all, model::select, { model.selectAll(!all) }) { FloatingSelectionActions(model, palette) } else null,
+        selection = if (canSelect || model.selecting) BarSelection(model.selecting, model.selection.size, all, model::select, { model.selectAll(!all) }) { NativeSelectionActions(model, palette, floating = true) } else null,
         search = if (searching && !model.selecting) BarSearch(query, stringResource(R.string.bar_search_in, name.lowercase(Locale.forLanguageTag(model.document.language))), { query = it }) {
             searching = false; query = ""; if (model.page.parameters["q"].orEmpty().isNotEmpty()) model.search("")
         } else null,
@@ -129,11 +129,6 @@ import java.util.Locale
         }
     }
 }
-
-@Composable private fun FloatingSelectionActions(model: NativeViewsModel, palette: NativePalette) =
-    model.entity.objects("actions").filter { supportsNativeForm(it) && it.flag("many") }.forEach { action ->
-        BarText(model.document.text(action["label"]) ?: action.word("id").orEmpty(), palette, enabled = !model.busy && model.selection.isNotEmpty()) { model.chooseAction(action) }
-    }
 
 @Composable private fun PhotoGrid(model: NativeViewsModel, palette: NativePalette, heading: PhotoHeading, room: PaddingValues, state: FloatingState, top: (String?) -> Unit) {
     val page = model.page; val pictures = model.isPhotoGallery

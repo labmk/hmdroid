@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.20.2
+
+- Explain that New album in HMFoto needs at least one photo, and ask for confirmation before signing out of HMC.
+
 ## 1.20.1
 
 - Give HMGames play screens the full content area and keep HMBI event titles to one line in Week and Work week.
