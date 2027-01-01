@@ -89,6 +89,7 @@ The shortcut exists only when a destination app declares scanning.
 - Sections Calendar, Tasks and Review. Review is a web page. Reminders and rules are on the web.
 - Day, 3 days, work week and week are one strip: swipe over days, pinch to change width, pinch in far to open Month.
   The choice is kept on the phone. Today shows only when out of sight.
+- In **Week** and **Work week**, event titles fit on one line. Open an event to read its full title.
 - Hold an empty place to make an event in steps of 15 minutes. Hold a card to move it. Only a timed event without
   repeats moves.
 - Edit and Delete act on the event behind an occurrence. Deleting one date of a series leaves the series;
@@ -115,7 +116,7 @@ further administration are on the web.
   permission is asked: the phone's camera app takes the picture.
 - **HMFin**: Accounts and Invest are native; Plan and Papers are web pages. Offline it shows carried lists.
 - **HMArchive**: Folders, Newest, Review. Operations are on the web.
-- **HMGames**: its web page fills the screen.
+- **HMGames**: games fill the screen. Use **All games** or Android Back to return to the games list.
 
 ## Scan a card (HMCards)
 

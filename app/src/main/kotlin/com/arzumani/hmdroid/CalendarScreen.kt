@@ -142,14 +142,15 @@ private fun Modifier.pinch(key: Any, step: (Boolean) -> Unit) = pointerInput(key
 @Composable private fun dayName(day: LocalDate, today: LocalDate, locale: Locale) =
     EuropeanFormats.dayTitle(day, locale).let { if (day == today) stringResource(R.string.calendar_is_today, it) else it }
 
-@Composable private fun EventCard(model: NativeViewsModel, event: AgendaEvent, time: String, palette: NativePalette, modifier: Modifier, place: Boolean = true) {
+@Composable private fun EventCard(model: NativeViewsModel, event: AgendaEvent, time: String, palette: NativePalette, modifier: Modifier,
+    place: Boolean = true, titleLines: Int = 1) {
     val title = model.calendarTitle(event)
     Row(modifier.padding(horizontal = 1.dp).background(palette.background, RoundedCornerShape(4.dp)).background(palette.accent.copy(alpha = .15f), RoundedCornerShape(4.dp))
         .clickable(enabled = !model.busy, role = Role.Button) { model.openOccurrence(event) }
         .clearAndSetSemantics { contentDescription = "$title, $time"; role = Role.Button; onClick { model.openOccurrence(event); true } }) {
         Box(Modifier.width(2.dp).fillMaxHeight().background(palette.accent))
         Column(Modifier.padding(horizontal = 3.dp, vertical = 1.dp)) {
-            Words(title, palette.text, size = 11.sp, bold = true, lines = 2)
+            Words(title, palette.text, size = 11.sp, bold = true, lines = titleLines)
             if (place) event.item.word("location")?.takeIf { it.isNotBlank() }?.let { Words(it, palette.muted, size = 11.sp) }
         }
     }
@@ -229,7 +230,11 @@ private class Grab(val event: AgendaEvent, val from: Offset, val slot: Slot)
                         val lanes = remember(timed) { Agenda.lanes(timed) }
                         val slot = held?.takeIf { it.day == day }
                         Box(Modifier.width(1.dp).height(hour * 24).background(palette.border))
-                        DayEvents(timed, lanes, day, zone, slot, grab) { event -> EventCard(model, event, eventTime(event, zone, locale), palette, Modifier.fillMaxSize().alpha(if (grab?.event?.id == event.id) .35f else 1f)) }
+                        DayEvents(timed, lanes, day, zone, slot, grab) { event ->
+                            EventCard(model, event, eventTime(event, zone, locale), palette,
+                                Modifier.fillMaxSize().alpha(if (grab?.event?.id == event.id) .35f else 1f),
+                                titleLines = if (span >= 5) 1 else 2)
+                        }
                         if (slot != null) {
                             val length = grab?.event?.let { (it.end.epochSecond - it.start.epochSecond) / 3600f } ?: 1f
                             Box(Modifier.offset(y = hour * (slot.minute / 60f)).fillMaxWidth().height(maxOf(18.dp, hour * minOf(length, 24 - slot.minute / 60f))).background(palette.accent, RoundedCornerShape(4.dp)).padding(3.dp)) {

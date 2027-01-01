@@ -8,15 +8,25 @@ class WebBarsTest {
     private fun answer(body: String) = JsonPrimitive(body).toString()
 
     @Test fun aPagesBarsAreRead() {
-        val page = WebBars.parse(answer("""{"bars":true,"back":true,"context":"Finanzen","dot":false,"label":"Tools",
-            "options":[{"text":"Newest first","on":true,"rule":false}],"corner":[{"text":"New folder","on":false,"rule":true}]}"""))!!
+        val presentation = WebBars.parse(answer("""{"bars":true,"back":true,"context":"Finanzen","dot":false,"label":"Tools",
+            "options":[{"text":"Newest first","on":true,"rule":false}],"corner":[{"text":"New folder","on":false,"rule":true}]}"""))
+        assertTrue(presentation.fillsScreen)
+        val page = presentation.page!!
         assertTrue(page.back); assertEquals("Finanzen", page.context)
         assertEquals(listOf(WebBars.Row("Newest first", on = true, rule = false)), page.options)
         assertEquals(listOf(WebBars.Row("New folder", on = false, rule = true)), page.corner)
     }
 
     @Test fun aPageWithoutBarsOrWithoutAnAnswerHasNone() {
-        listOf(null, "null", "", "not json", answer("""{"bars":false}"""), answer("[]")).forEach { assertNull(it, WebBars.parse(it)) }
+        listOf(null, "null", "", "not json", answer("""{"bars":false}"""), answer("[]")).forEach {
+            assertEquals(it, WebBars.Presentation(), WebBars.parse(it))
+        }
+    }
+
+    @Test fun aGameUsesTheFullScreenWithoutSharedBars() {
+        val presentation = WebBars.parse(answer("""{"bars":false,"game":true}"""))
+        assertTrue(presentation.fillsScreen)
+        assertNull(presentation.page)
     }
 
     @Test fun livingMeansNoRecordedDeathAndNoImpossibleAge() {

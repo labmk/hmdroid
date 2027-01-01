@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.20.1
+
+- Give HMGames play screens the full content area and keep HMBI event titles to one line in Week and Work week.
+
 ## 1.20.0
 
 - A scanned card shows its picture, name, set and price without questions. Language and variant are filled in and changed there; **Another card** shows the other matches.
