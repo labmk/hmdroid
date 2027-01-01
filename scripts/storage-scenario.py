@@ -47,7 +47,7 @@ def run(env):
         return next((n.get('text') for n in nodes if n.get('text') and box(n)[0]>=right and top-60<=(box(n)[1]+box(n)[3])//2<=bottom+60),'')
     def pulls(app,mark):return [r for r in requests[mark:] if r.get('app')==app and r.get('path')=='api/hm/sync']
     def edit(note):
-        home();tap('HMTree');find('Invented Ada');scroll('Invented Ada');tap('Invented Ada');scroll('Edit');tap('Edit')
+        home();tap('HMTree');find('Invented Ada');scroll('Invented Ada');tap('Invented Ada');tap('Person actions');tap('Edit')
         scroll('Note input');write('Note input',note);hide_keyboard();scroll('Save');tap('Save')
     try:
         adb('logcat','-c');adb('shell','cmd','uimode','night','no');adb('shell','settings','put','system','font_scale','1.0')

@@ -237,8 +237,26 @@ import java.util.Locale
                 else if (model.extra != null) item(span = StaggeredGridItemSpan.FullLine) { Label(model.extra!!, palette.text) }
                 else if (page.pane == "ask") item(span = StaggeredGridItemSpan.FullLine) { NativeAskPanel(model, palette) }
                 else if (page.item != null) {
+                    val treePerson = model.document.app == "hmtree" && page.kind == "person"
+                    val tree = model.document.app == "hmtree" && page.kind == "tree"
+                    val edit = model.bookingEdit; val note = model.bookingNote
+                    val actions = model.document.offered(page.kind, page.item).filter { action ->
+                        supportsNativeForm(action) && action != edit && action != note &&
+                            !(tree && action.word("id") == if (page.item.flag("archived")) "archive" else "unarchive")
+                    }
                     if (model.client.carried != null) item(key = "sync", span = StaggeredGridItemSpan.FullLine) { SyncRow(model, palette) }
-                    item(span = StaggeredGridItemSpan.FullLine) { Label(model.itemTitle(page.item), palette.text) }
+                    item(span = StaggeredGridItemSpan.FullLine) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Label(model.itemTitle(page.item), palette.text)
+                            if (treePerson && actions.isNotEmpty()) {
+                                val title = stringResource(R.string.tree_person_actions)
+                                NativeButton(title, "more", palette, !model.busy) {
+                                    val labels = actions.map { model.document.text(it["label"]) ?: it.word("id").orEmpty() }
+                                    nativeChoice(model, context, title, labels) { model.chooseAction(actions[it]) }
+                                }
+                            }
+                        }
+                    }
                     val photoPreview = if (model.isPhotoGallery) entity["list"]!!.jsonObject.word("preview")
                         ?.takeIf { page.item.word(it) != null } ?: model.field("thumb") else null
                     photoPreview?.let { key -> page.item.word(key)?.let { path ->
@@ -249,7 +267,6 @@ import java.util.Locale
                     // `list.preview` is the thumb's own picture, larger: with it, the thumb would be the same picture twice.
                     val smaller = (entity["list"] as? JsonObject)?.word("preview")?.takeIf { page.item.word(it) != null }?.let { model.field("thumb") }
                     val shownTitle = model.field("title").takeIf { page.item.word(it.orEmpty()) != null }
-                    val edit = model.bookingEdit; val note = model.bookingNote
                     val editable = edit?.objects("form").orEmpty().mapNotNull { it.word("key") }
                     val filled = entity.objects("fields").filter { field ->
                         val value = page.item[field.word("key")]
@@ -271,7 +288,7 @@ import java.util.Locale
                     }
                     items(model.additionalPreviews(), key = { "preview:$it" }) { path -> NativePicture(model, path, false, detail = true, description = stringResource(R.string.carried_extra_preview)) }
                     item(span = StaggeredGridItemSpan.FullLine) { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        model.document.offered(page.kind, page.item).filter { supportsNativeForm(it) && it != edit && it != note }.forEach { action ->
+                        if (!treePerson) actions.forEach { action ->
                             NativeButton(model.document.text(action["label"]) ?: action.word("id").orEmpty(), if (action.word("method") == "DELETE") "del" else "edit", palette, !model.busy) { model.chooseAction(action) }
                         }
                         model.occurrenceActions().forEach { action ->
@@ -408,6 +425,11 @@ private fun listPageTreeTabs(model: NativeViewsModel, form: NativeDraft?) =
     val title = model.itemTitle(item)
     val entity = model.entity
     val layout = model.page.layout
+    val treeCount = if (model.document.app == "hmtree" && model.page.kind == "tree") item.word("people")?.toIntOrNull() else null
+    val treeSummary = treeCount?.let { count ->
+        val people = LocalResources.current.getQuantityString(R.plurals.tree_people_count, count, count)
+        if (item.flag("archived")) stringResource(R.string.tree_archived_count, people) else people
+    }
     Column(Modifier.fillMaxWidth().border(1.dp, palette.border, RoundedCornerShape(8.dp))
         .background(palette.raised, RoundedCornerShape(8.dp)).clickable(enabled = !model.busy, role = Role.Button) {
             if (model.isPhotoPlaces) model.openPlace(item) else model.detail(item)
@@ -417,7 +439,8 @@ private fun listPageTreeTabs(model: NativeViewsModel, form: NativeDraft?) =
         model.field("thumb")?.let { key -> item.word(key)?.let { path -> NativePicture(model, path, (entity["gallery"] as? JsonObject)?.word("tile") == "square", modifier = if (layout == "gallery") Modifier else Modifier.width(64.dp),
             edge = if (layout != "gallery") 256 else when (galleryColumns(model)) { 1 -> 1080; 2 -> 640; 3 -> 448; else -> 320 }) } }
         Label(title, palette.text)
-        model.field("subtitle")?.let { key -> item[key]?.takeUnless { it == JsonNull }?.let { Label(nativePlain(it, entity.objects("fields").first { it.word("key") == key }.word("type")), palette.muted) } }
+        if (treeSummary != null) Label(treeSummary, palette.muted)
+        else model.field("subtitle")?.let { key -> item[key]?.takeUnless { it == JsonNull }?.let { Label(nativePlain(it, entity.objects("fields").first { it.word("key") == key }.word("type")), palette.muted) } }
     }
 }
 

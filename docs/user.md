@@ -98,7 +98,15 @@ The shortcut exists only when a destination app declares scanning.
 ## Family tree (HMTree)
 
 Sections Tree, Map and Timeline. People, families and places work offline, including edits. Translations, logs and
-administration are on the web.
+further administration are on the web.
+
+- Open a person and tap **Person actions** to edit the person, change relationships or add other details.
+- When attaching someone, the open tree's matches come first. The picker shows years and names of other trees when
+  available. To remove a relationship, choose the relationship and then one of the relatives. **Clear selection**
+  clears the chosen person before saving.
+- Open **Tools** and choose **Trees** or **Families**. Tree rows show how many people they contain and whether they
+  are archived. Open any tree, including an empty one, to manage it. **Archive** changes to **Unarchive** when the
+  tree is archived. Back returns to the list.
 
 ## News, cards, finance and archive
 

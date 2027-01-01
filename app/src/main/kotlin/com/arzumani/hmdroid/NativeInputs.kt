@@ -122,6 +122,9 @@ internal fun nativeDate(model: NativeViewsModel, context: Context, resources: an
 @SuppressLint("UseSwitchCompatOrMaterialCode") // Existing platform switch is explicitly tinted; ML Kit's AppCompat dependency does not change the host theme.
 @Composable internal fun NativeForm(model: NativeViewsModel, form: NativeDraft, palette: NativePalette) {
     val context = LocalContext.current; val resources = LocalResources.current
+    if (model.document.app == "hmtree" && model.page.kind == "person") {
+        model.document.text(form.declaration["label"])?.let { Label(it, palette.text) }
+    }
     form.fields.filter { Repeats.asked(it.word("key"), form) }.forEach { field ->
         key(field.word("key")) {
             val key = field.word("key")!!; val type = field.word("type").orEmpty()
@@ -137,6 +140,7 @@ internal fun nativeDate(model: NativeViewsModel, context: Context, resources: an
                     NativeButton(stringResource(R.string.upload_choose_files) + form.owned[key].orEmpty().joinToString(prefix = " ") { it.word("name").orEmpty() } + form.files[key].orEmpty().takeIf { it.isNotEmpty() }?.joinToString(prefix = ": ") { it.lastPathSegment.orEmpty() }.orEmpty(), "doc", palette, !model.busy) { picker.launch(field.words("accepts").ifEmpty { listOf("*/*") }.toTypedArray()) }
                     if (!form.files[key].isNullOrEmpty() || !form.owned[key].isNullOrEmpty()) NativeButton(stringResource(R.string.cancel), "close", palette, !model.busy) { form.files.remove(key); form.owned.remove(key); form.stages.remove(key) }
                 }
+                "item" if key == "person" && form.treePerson != null -> TreePersonInput(model, form, label, palette)
                 "item", "items" -> {
                     var query by remember { mutableStateOf("") }
                     NativeTextInput(label, query, "string", palette, !model.busy) { query = it }
@@ -164,9 +168,13 @@ internal fun nativeDate(model: NativeViewsModel, context: Context, resources: an
                     fun choiceLabel(choice: String): String = if ("choices_texts" in field)
                         model.document.inputChoiceLabel(field, choice) else Repeats.word(resources, key, choice)
                     val current = if (value.isEmpty()) stringResource(R.string.native_choose) else choiceLabel(value)
-                    NativeButton("$label: $current", null, palette, !model.busy) {
-                        val choices = field.words("choices")
-                        nativeChoice(model, context, label, choices.map(::choiceLabel)) { form.values[key] = choices[it] }
+                    val relatives = form.treePerson?.relatives?.takeIf { key == "rel" }
+                    val choices = field.words("choices").filter { relatives == null || !relatives[it].isNullOrEmpty() }
+                    NativeButton("$label: $current", null, palette, !model.busy && (relatives == null || choices.isNotEmpty())) {
+                        nativeChoice(model, context, label, choices.map(::choiceLabel)) { index ->
+                            if (relatives != null && choices[index] != value) form.values["person"] = ""
+                            form.values[key] = choices[index]
+                        }
                     }
                 }
                 "date", "datetime" -> NativeButton(label + ": " + if (value.isEmpty()) stringResource(R.string.native_choose_date) else nativePlain(JsonPrimitive(value), type), null, palette, !model.busy) {
@@ -191,6 +199,38 @@ internal fun nativeDate(model: NativeViewsModel, context: Context, resources: an
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         NativeButton(stringResource(R.string.cancel), "close", palette, !model.busy) { model.cancelDraft() }
         NativeButton(stringResource(R.string.native_save), "edit", palette, !model.busy && form.body() != null) { model.save() }
+    }
+}
+
+@Composable private fun TreePersonInput(model: NativeViewsModel, form: NativeDraft, label: String, palette: NativePalette) {
+    val context = LocalContext.current
+    val relatives = form.treePerson?.relatives
+    val relation = form.values["rel"]
+    if (relatives != null && relation.isNullOrEmpty()) {
+        Label(stringResource(if (relatives.values.all { it.isEmpty() }) R.string.tree_no_relatives else R.string.tree_choose_relation), palette.muted)
+        return
+    }
+    var query by remember(form) { mutableStateOf("") }
+    var selected by remember(form, relation) { mutableStateOf<TreePersonChoice?>(null) }
+    if (relatives == null && (model.entity["list"] as? JsonObject)?.flag("search") == true) {
+        NativeTextInput(stringResource(R.string.native_search), query, "string", palette, !model.busy) { query = it }
+    }
+    NativeButton(stringResource(R.string.native_choose), null, palette, !model.busy) {
+        model.treePersonOptions(form, query) { choices ->
+            if (choices.isEmpty()) model.showDialog(AlertDialog.Builder(context).setTitle(label)
+                .setMessage(R.string.native_empty).setPositiveButton(android.R.string.ok, null).create())
+            else nativeChoice(model, context, label, choices.map { it.label }) { index ->
+                selected = choices[index]
+                form.values["person"] = choices[index].id
+            }
+        }
+    }
+    if (!form.values["person"].isNullOrEmpty()) {
+        selected?.let { Label(it.label, palette.muted) }
+        NativeButton(stringResource(R.string.tree_clear_selection), null, palette, !model.busy) {
+            selected = null
+            form.values["person"] = ""
+        }
     }
 }
 

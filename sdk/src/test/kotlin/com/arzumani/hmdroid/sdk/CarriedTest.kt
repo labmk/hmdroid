@@ -35,6 +35,26 @@ class CarriedTest {
     private fun accepted(id: String? = null, rev: Long = 2, body: String = "{\"id\":\"1\",\"title\":\"New\"}") = WireResponse(200, body.toByteArray(),
         mapOf("ETag" to "\"$rev\"") + if (id == null) emptyMap() else mapOf("Location" to "hm://demo/note/$id"))
 
+    @Test fun syncResourcesKeepTheirFixedQueryInsideTheAppMount() {
+        val contract = AppContract.parse("""{"contract":"2.36","app":"demo","base_path":"/demo","version":"1.0.0","settings":[],"health":"healthz","entities":["note"],"views":"views","sync":{"url":"sync","kinds":["note"]}}""".toByteArray(), base)
+        val bytes = "Invented tree graph".toByteArray()
+        fun wire(path: String): SyncClient {
+            val descriptor = JsonObject(resource(bytes) + ("path" to JsonPrimitive(path)))
+            val response = page(rows = arrayOf(change(resources = listOf(descriptor))))
+            return SyncClient(client { WireResponse(200, response.toString().toByteArray()) }.withCarriedContract(contract))
+        }
+        val path = "api/graph?tree=3"
+        val store = store()
+        store.pull({ since, after -> wire(path).page(since, after) }) { fetched ->
+            assertEquals(path, fetched)
+            bytes
+        }
+        assertArrayEquals(bytes, store.resource(path))
+        for (invalid in listOf("../graph?tree=3", "//elsewhere.invalid/graph?tree=3", "api/graph?tree=3#part")) {
+            assertThrows(ProtocolException::class.java) { wire(invalid).page() }
+        }
+    }
+
     /** The date field names the day; the carried files say when within it. */
     @Test fun photosOfOneDayFollowTheirCaptureTimeAcrossPages() {
         val s = store()

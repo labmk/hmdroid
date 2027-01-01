@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.19.4
+
+- Group HMTree person actions in one menu, put the open tree first in the picker, and show readable counts and the current archive action in Trees.
+- Keep the tree query when syncing HMTree graph, map and timeline resources.
+
 ## 1.19.3
 
 - Open HMTrip itineraries with downloadable files and keep current HMFoto views in the native app.
