@@ -64,13 +64,13 @@ The shortcut exists only when a destination app declares scanning.
 
 ## Photos (HMFoto and HMeme)
 
-- HMFoto: headings, search, favorites, labels, places and a viewer. Albums show server collections in order with
+- HMFoto: headings, search, favorites, labels, places, people and a viewer. Open a person to find photographs they appear in. Albums show server collections in order with
   covers and counts.
 - Save a picture to the phone, share a private original, delete on the device, or free up space.
 - Albums reuse pictures already on the phone when their SHA-256 matches. Other originals are stored once in the
   app's private storage. The app only reads your library; it adds no media permission for albums.
 - HMeme has Memes and Random, and **Tools › Make a meme**.
-- People, archive import and translations open as HMC's web page (**Tools › Open on the web**).
+- Archive import and translations open as HMC's web page (**Tools › Open on the web**).
 
 ## Trips (HMTrip)
 

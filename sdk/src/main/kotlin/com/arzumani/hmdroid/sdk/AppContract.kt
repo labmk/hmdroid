@@ -34,7 +34,7 @@ internal fun relative(base: URI, path: String): URI {
     return result
 }
 
-/** Image/file descriptors may carry a query, while API route declarations may not. */
+/** Resolve a mounted resource or view action with an optional fixed query. */
 internal fun resourcePath(base: URI, path: String): URI {
     val uri = URI(path)
     require(!uri.isAbsolute && uri.rawAuthority == null && uri.fragment == null)
@@ -42,8 +42,16 @@ internal fun resourcePath(base: URI, path: String): URI {
     return URI(safe.toASCIIString() + (uri.rawQuery?.let { "?$it" } ?: ""))
 }
 
-internal fun query(uri: URI, values: Map<String, String>): URI = if (values.isEmpty()) uri else
-    URI(uri.toASCIIString() + "?" + values.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" })
+internal fun query(uri: URI, values: Map<String, String>): URI {
+    if (values.isEmpty()) return uri
+    val separator = when (uri.rawQuery) {
+        null -> "?"
+        "" -> ""
+        else -> "&"
+    }
+    val encoded = values.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
+    return URI(uri.toASCIIString() + separator + encoded)
+}
 internal fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
 class AppContract private constructor(val document: JsonObject, val base: URI, val version: ContractVersion) {
@@ -80,8 +88,9 @@ internal class JsonSchema(resource: String, private val templates: Boolean = fal
             check(value, target, newer, path)
             if (ref == "#/\$defs/rel") try {
                 val base = URI("https://contract.invalid/base/"); val route = value.jsonPrimitive.content.let { if (templates) it.replace("{id}", "item") else it }
-                // The icon is a file, and apps stamp it with a version in its query. Routes carry none.
-                if (path == "document.icon") resourcePath(base, route) else relative(base, route)
+                // Icons and view actions can declare a fixed query. Other endpoints take separate parameters.
+                if (path == "document.icon" || templates && viewActionPath.matches(path)) resourcePath(base, route)
+                else relative(base, route)
             }
             catch (_: IllegalArgumentException) { invalid() } catch (_: java.net.URISyntaxException) { invalid() }
             return
@@ -119,5 +128,9 @@ internal class JsonSchema(resource: String, private val templates: Boolean = fal
         if (value is JsonArray) (rule["items"] as? JsonObject)?.let { child ->
             value.forEachIndexed { index, entry -> check(entry, child, newer, "$path[$index]") }
         }
+    }
+
+    private companion object {
+        val viewActionPath = Regex("""document\.entities\[\d+\]\.actions\[\d+\]\.path""")
     }
 }

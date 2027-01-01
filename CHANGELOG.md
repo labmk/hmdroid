@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.19.3
+
+- Open HMTrip itineraries with downloadable files and keep current HMFoto views in the native app.
+
 ## 1.19.2
 
 - The storage emulator scenario checks pending edits in the app’s Account menu and keeps the edit form open when the keyboard is hidden.

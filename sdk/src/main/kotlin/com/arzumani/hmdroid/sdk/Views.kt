@@ -131,7 +131,8 @@ class ViewsDocument private constructor(val document: JsonObject, val language: 
                             f["create"]?.jsonObject?.let { labels(it["label"]); form(it["form"]!!.jsonArray) }
                         } else {
                             val field = fields.firstOrNull { it.text("key") == key }
-                            valid(field != null && field.text("type") in setOf("bool", "enum", "ref") && !field.flag("many") && "create" !in f)
+                            valid(field != null && field.text("type") in setOf("bool", "enum", "ref") &&
+                                (!field.flag("many") || field.text("type") == "ref") && "create" !in f)
                         }
                     }
                     e["gallery"]?.jsonObject?.get("columns")?.jsonArray?.let { cols ->
@@ -149,6 +150,7 @@ class ViewsDocument private constructor(val document: JsonObject, val language: 
                         labels(a["label"])
                         val path = a.text("path")!!
                         valid(path.split("{id}").size <= 2 && path.replace("{id}", "").none { it in "{}" })
+                        valid(path.substringAfter('?', "").none { it in "{}" })
                         valid(!a.flag("many") || "{id}" !in path)
                         valid("{id}" in path || a.text("method") == "POST")
                         valid(a.text("method") != "DELETE" || a.array("form").isEmpty())
@@ -184,7 +186,7 @@ internal fun viewItem(entity: JsonObject, value: JsonElement): JsonObject {
             "date" -> s?.matches(Regex("[0-9]{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?")) == true
             "datetime" -> s?.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2})")) == true
             "file" -> value is JsonObject && value.keys.containsAll(setOf("path", "mime", "name")) && value.keys.all { it in setOf("path", "mime", "name", "bytes") } &&
-                value.text("path")?.let { runCatching { relative(URI("https://contract.invalid/base/"), it) }.isSuccess } == true &&
+                value.text("path")?.let { runCatching { resourcePath(URI("https://contract.invalid/base/"), it) }.isSuccess } == true &&
                 value.text("mime")?.matches(Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+")) == true &&
                 value.text("name")?.let { it.isNotEmpty() && '/' !in it } == true && ("bytes" !in value || (value.integer("bytes") ?: -1) >= 0)
             "image", "video" -> s != null && runCatching { resourcePath(URI("https://contract.invalid/base/"), s) }.isSuccess
@@ -284,7 +286,7 @@ class ViewsClient(val app: AppClient, val views: ViewsDocument, val carried: Car
         val body = if (a.text("method") == "DELETE") null else if (a.flag("many")) JsonObject(form + ("ids" to JsonArray(ids.map { JsonPrimitive(routeSegment(it)) }))) else form
         val choiceKeys = views.entity(kind)["list"]!!.jsonObject.array("filters").map { it.jsonObject }.filter { "path" in it }.map { it.text("key") }.toSet()
         if (filters.isNotEmpty() && ("{id}" in a.text("path")!! || a.flag("many") || filters.keys.any { it !in choiceKeys })) throw ContractException("Invalid action choice filter")
-        val result = app.request(a.text("method")!!, path, body, filters) ?: return null
+        val result = app.requestAction(a.text("method")!!, path, body, filters) ?: return null
         return if (a.flag("many")) buildJsonObject { put("items", JsonArray(result.objects("items").map { viewItem(views.entity(kind), it) })) }
             else viewItem(views.entity(kind), result)
     }

@@ -16,16 +16,20 @@ class AppClient internal constructor(
     fun withCarriedContract(contract: AppContract) = AppClient(base, transport, send, resolveReference, contract)
 
     internal fun exchangeFrozen(method: String, path: URI, form: JsonObject, headers: Map<String, String>, timeout: java.time.Duration): WireResponse {
-        val safe = relative(base, path.rawPath)
-        require(!path.isAbsolute && path.rawAuthority == null && path.fragment == null)
-        val target = URI(safe.toASCIIString() + (path.rawQuery?.let { "?$it" } ?: ""))
+        val target = resourcePath(base, path.toASCIIString())
         return try { send(WireRequest(method, target, body = if (method == "DELETE") null else form.toString().toByteArray(),
             headers = headers, timeout = timeout)) }
         catch (failure: HttpException) { WireResponse(failure.status, failure.responseBody, failure.headers) }
     }
 
-    fun request(method: String, path: String, body: JsonObject? = null, parameters: Map<String, String> = emptyMap()): JsonObject? {
-        val response = send(WireRequest(method, query(relative(base, path), parameters), body = body?.toString()?.toByteArray(),
+    fun request(method: String, path: String, body: JsonObject? = null, parameters: Map<String, String> = emptyMap()): JsonObject? =
+        request(method, query(relative(base, path), parameters), body)
+
+    internal fun requestAction(method: String, path: String, body: JsonObject?, parameters: Map<String, String>): JsonObject? =
+        request(method, query(resourcePath(base, path), parameters), body)
+
+    private fun request(method: String, endpoint: URI, body: JsonObject?): JsonObject? {
+        val response = send(WireRequest(method, endpoint, body = body?.toString()?.toByteArray(),
             timeout = if (method == "GET") null else java.time.Duration.ofSeconds(120))).success()
         return if (response.status == 204) null else parseObject(response.body)
     }
