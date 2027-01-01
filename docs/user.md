@@ -16,6 +16,8 @@
 ## Open an app and move around
 
 - Press a tile to open an app. Back goes through the page's history, then Home.
+- Home app names wrap between words. A word too wide for its tile shrinks first and may end in an ellipsis.
+  Screen readers can read the full app name.
 - Some apps are native screens; others are the server's own web page inside the app. A link to another site opens the
   phone's browser, with no app credentials.
 - Pages can show dialogs, open same-site new windows and download small files. Larger downloads are not streamed.
