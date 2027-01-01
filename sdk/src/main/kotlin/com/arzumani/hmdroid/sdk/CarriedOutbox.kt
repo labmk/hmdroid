@@ -231,7 +231,7 @@ class CarriedOutbox(val store: CarriedStore, private val now: () -> Long = { Sys
                     var path = action.text("path")!!
                     if ("{id}" in path) { if (conditional) require(base != null); path = path.replace("{id}", routeSegment(requireNotNull(target))) }
                     val query = op["query"]!!.jsonObject.mapValues { resolved(it.value).jsonPrimitive.content }
-                    val endpoint = query(relative(app.base, path), query)
+                    val endpoint = query(resourcePath(app.base, path), query)
                     val wire = buildJsonObject {
                         put("method", action["method"]!!); put("path", app.base.relativize(endpoint).toASCIIString()); put("form", JsonObject(form))
                         put("base", base?.let(::JsonPrimitive) ?: JsonNull); put("key", op["key"]!!)
@@ -242,7 +242,7 @@ class CarriedOutbox(val store: CarriedStore, private val now: () -> Long = { Sys
                 val path = URI(wire.text("path")!!)
                 val headers = mutableMapOf("Idempotency-Key" to wire.text("key")!!)
                 wire.integer("base")?.let { headers["If-Match"] = "\"$it\"" }
-                // Frozen query is validated separately from the declared relative path.
+                // Retry the same mounted route and query that were saved before the first send.
                 val response = app.exchangeFrozen(wire.text("method")!!, path, wire["form"]!!.jsonObject, headers, timeout)
                 val body = if (response.body.isEmpty() || response.status !in 200..299 && response.status !in setOf(410,412)) JsonNull
                     else Json.parseToJsonElement(response.body.decodeToString())

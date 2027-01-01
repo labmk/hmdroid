@@ -29,6 +29,7 @@ class ViewsTest {
             "repeated field" to fields(field, field),
             "wrong role type" to fields(JsonObject(field + ("type" to JsonPrimitive("number")))),
             "unsafe route" to with("list", jsonBody("path" to "../escape")),
+            "list route with query" to with("list", jsonBody("path" to "api/notes?mode=all")),
             "undeclared kind" to with("kind", JsonPrimitive("secret")),
             "another app module" to with("layouts", JsonArray(listOf(JsonPrimitive("custom:other.board")))),
             "invalid detail template" to with("detail", jsonBody("path" to "api/{id}/{id}")),
@@ -79,5 +80,66 @@ class ViewsTest {
         val e = JsonObject(entity + ("fields" to JsonArray(listOf(field, extra))))
         val body = """{"id":"1","title":null,"points":[{"lat":-90,"lon":180},null]}"""
         assertEquals(parseObject(body.toByteArray()), content(e, body).detail("note", "1"))
+    }
+
+    @Test fun downloadableFilesKeepTheirQueryInsideTheAppMount() {
+        val file = jsonBody("key" to "kit", "type" to "file")
+        val e = JsonObject(entity + ("fields" to JsonArray(listOf(field, file))))
+        fun item(path: String) = buildJsonObject {
+            put("id", "1")
+            put("kit", jsonBody("path" to path, "mime" to "application/pdf", "name" to "Trip kit.pdf"))
+        }
+        val data = item("api/trips/1/kit?lang=en&name=Trip%20kit")
+        assertEquals(data, content(e, data.toString()).detail("note", "1"))
+        for (path in listOf("../kit?lang=en", "//elsewhere.invalid/kit?lang=en", "kit?lang=en#part")) {
+            assertThrows(ProtocolException::class.java) { content(e, item(path).toString()).detail("note", "1") }
+        }
+    }
+
+    @Test fun itemActionKeepsItsFixedQueryAndUsesNoDeleteBody() {
+        fun declaration(path: String) = JsonObject(entity + ("actions" to buildJsonArray {
+            add(buildJsonObject {
+                put("id", "delete_device")
+                put("method", "DELETE")
+                put("path", path)
+                put("label", buildJsonObject { put("en", "Delete on device") })
+            })
+        }))
+        val app = AppClient.standalone(base, transport = Transport { request ->
+            assertEquals(URI("https://fixture.invalid/demo/api/notes/12?device=true"), request.uri)
+            assertEquals("DELETE", request.method)
+            assertNull(request.body)
+            WireResponse(204, ByteArray(0))
+        })
+        val views = ViewsClient(app, parse(declaration("api/notes/{id}?device=true")))
+        assertNull(views.act("note", "delete_device", id = "12"))
+        for (path in listOf("../notes/{id}?device=true", "api/notes?item={id}", "api/notes/{id}#device")) {
+            assertThrows(ContractException::class.java) { parse(declaration(path)) }
+        }
+    }
+
+    @Test fun fieldFilterMayMatchOneReferenceInAManyField() {
+        fun declaration(type: String) = JsonObject(entity + mapOf(
+            "fields" to buildJsonArray {
+                add(field)
+                add(buildJsonObject {
+                    put("key", "who")
+                    put("type", type)
+                    put("many", true)
+                    if (type == "ref") put("of", "note")
+                })
+            },
+            "list" to buildJsonObject {
+                put("path", "api/notes")
+                put("filters", buildJsonArray { add(jsonBody("key" to "who")) })
+            }
+        ))
+        val body = """{"items":[{"id":"1","who":["hm://demo/note/2","hm://demo/note/3"]}],"next":null}"""
+        val app = AppClient.standalone(base, transport = Transport { request ->
+            assertEquals("who=3", request.uri.rawQuery)
+            WireResponse(200, body.toByteArray())
+        })
+        assertEquals(parseObject(body.toByteArray()), ViewsClient(app, parse(declaration("ref"))).list("note", filters = mapOf("who" to "3")))
+        assertThrows(ContractException::class.java) { parse(declaration("bool")) }
     }
 }

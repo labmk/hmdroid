@@ -285,7 +285,7 @@ import java.util.Locale
                             NativeButton(stringResource(R.string.follow_mute), null, palette, !model.busy && !follow.opening) { follow.open(id, mute = true) }
                         } }
                         model.entities.forEach { target ->
-                            val ref = target.objects("fields").firstOrNull { it.word("type") == "ref" && it.word("of") == page.kind && !it.flag("many") && target["list"]!!.jsonObject.objects("filters").any { filter -> filter.word("key") == it.word("key") } }
+                            val ref = target.objects("fields").firstOrNull { it.word("type") == "ref" && it.word("of") == page.kind && target["list"]!!.jsonObject.objects("filters").any { filter -> filter.word("key") == it.word("key") } }
                             if (ref != null) NativeButton(model.title(target), null, palette, !model.busy) { model.kind(target.word("kind")!!, mapOf(ref.word("key")!! to page.item.word("id")!!), pushed = true) }
                         }
                     } }

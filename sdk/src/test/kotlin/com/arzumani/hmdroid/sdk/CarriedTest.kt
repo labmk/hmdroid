@@ -154,12 +154,16 @@ class CarriedTest {
         val held=reader.capture("note","1")
         s.pull({_,_->page(3,rows=arrayOf(change(revision=3,title="Remote")))},{error("resource")})
         reader.write("note",edit,"1",jsonBody("title" to "Mine"),draft=held)
-        val deletion=obj("""{"id":"delete","method":"DELETE","path":"notes/{id}","form":[]}""")
+        val deletion=obj("""{"id":"delete","method":"DELETE","path":"notes/{id}?device=true","form":[]}""")
         reader.write("note",deletion,"1",JsonObject(emptyMap()),draft=held)
         val cold=CarriedOutbox(store())
         assertEquals(listOf(1L,1L),cold.operations().map{it.integer("base")})
         val sent=mutableListOf<Pair<String,String?>>()
         cold.drain(client{request->
+            if (request.method == "DELETE") {
+                assertEquals(URI("https://fixture.invalid/demo/notes/1?device=true"), request.uri)
+                assertNull(request.body)
+            }
             sent+=request.method to request.headers["If-Match"]
             when(sent.size){
                 1,3->WireResponse(412,"""{"rev":${sent.size+2},"current":{"id":"1","title":"Remote"}}""".toByteArray())

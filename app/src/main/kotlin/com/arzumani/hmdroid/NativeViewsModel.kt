@@ -875,14 +875,14 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
     val isPhotoGallery get() = (isHmFoto || isMemeGallery) && page.layout == "gallery"
     val hasMemeDraw get() = isMemeGallery && (entity["list"] as? JsonObject)?.flag("random") == true && field("thumb") != null
     val isMemeDraw get() = hasMemeDraw && page.pane == "random"
-    private val photoPlacesFilter get() = entities.firstOrNull { it.word("kind") == "photo" }
-        ?.takeIf { "gallery" in it.words("layouts") }
-        ?.let { photo ->
-            val filters = photo["list"]!!.jsonObject.objects("filters").map { it.word("key") }
-            photo.objects("fields").firstOrNull {
-                it.word("type") == "ref" && it.word("of") == "place" && it.word("key") in filters
-            }?.word("key")
+    private val photoPlacesFilter = entities.firstNotNullOfOrNull { photo ->
+        if ("gallery" !in photo.words("layouts")) return@firstNotNullOfOrNull null
+        val filters = photo["list"]!!.jsonObject.objects("filters").mapNotNull { it.word("key") }.toSet()
+        val key = photo.objects("fields").firstNotNullOfOrNull {
+            it.word("key")?.takeIf { key -> key in filters && it.word("type") == "ref" && it.word("of") == "place" }
         }
+        key?.let { photo.word("kind")!! to it }
+    }
     val isPhotoPlaces get() = isHmFoto && page.kind == "place" && photoPlacesFilter != null
     /** The pages the shared bars stand over; an item, a form and an answer keep the older header. */
     val photoFloats get() = (isHmFoto || document.app == "hmeme" && page.kind == "meme") && page.item == null && draft == null && extra == null && !showPending && !carriedLocked &&
@@ -964,7 +964,7 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
     val photoPushed get() = back.isNotEmpty() && page.pane != "albums"
     /** What a page below a section is about: the album, or the place. */
     val photoContext get() = currentAlbum?.takeIf { page.pane == "album" }?.title
-        ?: photoPlacesFilter?.let { page.filters[it] }?.let { id -> back.lastOrNull()?.rows?.firstOrNull { it.word("id") == id }?.let { row -> document.entity("place").objects("fields").firstOrNull { it.word("role") == "title" }?.word("key")?.let(row::word) } }
+        ?: photoPlacesFilter?.let { (_, key) -> page.filters[key] }?.let { id -> back.lastOrNull()?.rows?.firstOrNull { it.word("id") == id }?.let { row -> document.entity("place").objects("fields").firstOrNull { it.word("role") == "title" }?.word("key")?.let(row::word) } }
         ?: title()
     private val photoPages = HashMap<String, NativePage>()
     /** Each section keeps its place: its rows, its filter and its scroll. */
@@ -1262,8 +1262,8 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
             ({ back += current; page = current.copy(item = full, pane = "content"); clearMode(); cardMatches = matches }) }
     }
     fun openPlace(item: JsonObject) {
-        val filter = photoPlacesFilter ?: return
-        kind("photo", mapOf(filter to item.word("id")!!), pushed = true)
+        val (kind, key) = photoPlacesFilter ?: return
+        kind(kind, mapOf(key to item.word("id")!!), pushed = true)
     }
     fun stepPhoto(offset: Int) {
         val current = page
