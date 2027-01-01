@@ -36,7 +36,10 @@ def run(env):
     def wide(n):a=list(map(int,re.findall(r'\d+',n.get('bounds'))));return a[2]-a[0]>350 and abs((a[2]-a[0])-(a[3]-a[1]))<6
     def editor():return node_of(lambda n:n.get('class')=='android.widget.EditText')
     def choose_photo():
-        tap('Tools') if 'Tools' in labels() else None;press('Choose');wait(lambda:node_of(lambda n:(n.get('content-desc') or '').startswith('Photo taken')) is not None,'the photo library')
+        # Nothing scrolls while the menu is open: a swipe there meets what lies under it.
+        if 'Tools' in labels():tap('Tools');tap('Choose')
+        else:press('Choose')
+        wait(lambda:node_of(lambda n:(n.get('content-desc') or '').startswith('Photo taken')) is not None,'the photo library')
         time.sleep(1);centre(node_of(lambda n:(n.get('content-desc') or '').startswith('Photo taken')));tap('Done')
     (out/'photo.swift').write_text(PHOTO);subprocess.run(['swift',str(out/'photo.swift'),str(out/'card.jpg')],check=True,capture_output=True)
     assert b'GPS' in (out/'card.jpg').read_bytes() or b'\x88\x25' in (out/'card.jpg').read_bytes(),'The invented photo has no place to remove'
@@ -120,7 +123,17 @@ def run(env):
     passed('the-camera-app-takes-the-photo-and-its-file-is-gone-after-it')
     back();scroll('Last scans');state['certain']=True;choose_photo();scroll('€12.30');assert 'Which one is it?' not in labels(),labels();state['certain']=False
     passed('a-certain-card-asks-nothing')
-    back();scroll('Last scans');mode=adb('shell','settings','get','secure','location_mode').decode().strip()
+    # The whole list is on screen: nothing is scrolled, since a swipe can open a row.
+    back();find('Last scans');state['several']=True;sent=len(writes());choose_photo();find('5 cards');wait(lambda:labels().count('€12.30')==4,'the late value');found=labels()
+    assert found.count('Invented Wolf')>=1 and 'Not sure. Tap to compare.' in found and not any('Invented set' in x for x in found),found;capture('several-light')
+    tap('Not sure. Tap to compare.');find('Which one is it?');back();find('5 cards')
+    tap('Invented Fox star');find('Invented set · 2/99');capture('several-card-light');back();find('5 cards')
+    tap('Invented Fox star');scroll('End');tap('End');tap('Delete');find('4 cards');assert 'Invented Fox star' not in labels(),labels()
+    tap('Invented Wolf');find('Which one is it?');tap('Invented Fox');scroll('Invented set · 1/99');back();find('4 cards');wait(lambda:labels().count('€12.30')==4,'the chosen card with its value');capture('several-after-light')
+    assert [w[:2] for w in writes()[sent:]]==[('POST','items/scan'),('DELETE','items/scan/p4'),('POST','items/match/p2-1')],writes()[sent:]
+    back();find('Last scans');state['several']=False;state['scans'][:]=[s for s in state['scans'] if not s.get('together')]
+    passed('a-photo-of-several-cards-is-one-list-and-back-from-a-card-leads-to-it')
+    mode=adb('shell','settings','get','secure','location_mode').decode().strip()
     for name in ['ACCESS_COARSE_LOCATION','ACCESS_FINE_LOCATION']:adb('shell','pm','grant',package,'android.permission.'+name)
     adb('shell','settings','put','secure','location_mode','3');adb('emu','geo','fix','2.25','-1.5')
     try:camera(True);find('Which one is it?',timeout=60)

@@ -125,6 +125,7 @@ further administration are on the web.
 
 1. Take or choose a photo of a card. It is sent upright and bounded, without the original's metadata.
 2. The card and its price show. If the app is not sure, tap the card among up to three matches, or search by name or number.
+   A photo of several cards opens a list of all of them with name and price. Tap one for its details; Back returns to the list.
 3. Tap language or variant to change it; the price follows. **Another card** shows the other matches. **About this card** opens the facts.
 4. Add the card to a child's collection. With one child it is added without asking.
 

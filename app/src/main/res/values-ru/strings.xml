@@ -323,6 +323,13 @@
     <string name="cards_variant_help">Холо: блестит картинка. Реверс-холо: блестит всё, кроме картинки. Первое издание: маленькая 1 рядом с картинкой.</string>
     <string name="cards_open">Открыть в коллекции</string>
     <string name="cards_other">Другая карта</string>
+    <string name="cards_unsure">Совпадение неточное. Нажмите, чтобы сравнить.</string>
+    <plurals name="cards_count">
+        <item quantity="one">%d карта</item>
+        <item quantity="few">%d карты</item>
+        <item quantity="many">%d карт</item>
+        <item quantity="other">%d карты</item>
+    </plurals>
     <string name="cards_about">Об этой карте</string>
     <string name="cards_mine">В мою коллекцию</string>
     <string name="cards_nobody">В семье пока нет детей. Администратор добавляет людей в HMC.</string>

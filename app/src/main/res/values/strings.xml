@@ -319,6 +319,11 @@
     <string name="cards_variant_help">Holo: the picture shines. Reverse holo: everything but the picture shines. First edition: a small 1 beside the picture.</string>
     <string name="cards_open">Open in the collection</string>
     <string name="cards_other">Another card</string>
+    <string name="cards_unsure">Not sure. Tap to compare.</string>
+    <plurals name="cards_count">
+        <item quantity="one">%d card</item>
+        <item quantity="other">%d cards</item>
+    </plurals>
     <string name="cards_about">About this card</string>
     <string name="cards_mine">Add to my collection</string>
     <string name="cards_nobody">No child in the household yet. An admin adds people in HMC.</string>

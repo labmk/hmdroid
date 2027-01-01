@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.21.0
+
+- A photo of several cards opens a list of all of them, each with its name and price.
+- A tap on a card opens its details. Back returns to the list. Needs HMCards 0.09.0.
+
 ## 1.20.3
 
 - Keep Home app names on word boundaries at large text sizes, with the full name available to screen readers.

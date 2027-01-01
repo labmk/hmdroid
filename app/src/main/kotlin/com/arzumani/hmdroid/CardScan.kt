@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 import java.io.File
 import java.util.Locale
@@ -88,9 +90,19 @@ private val NativeViewsModel.shownLocale: Locale get() = Locale.forLanguageTag(d
 
 @Composable internal fun CardScan(model: NativeViewsModel, palette: NativePalette, modifier: Modifier, room: PaddingValues = PaddingValues(bottom = 24.dp), /** The camera is in the corner; the large squares are for the first scan. */ corner: Boolean = false) {
     val scan = model.page.item
+    val photo = model.page.pane == "card-photo"
+    val unsure = stringResource(R.string.cards_unsure)
+    // The values of a photo's last cards may come after its answer, so the list is read until they are there.
+    if (photo) LaunchedEffect(model.page.parameters) {
+        repeat(15) { if (model.page.rows.none(::cardLate)) return@LaunchedEffect; delay(2000); model.refreshPhoto() }
+    }
     LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = room) {
         when {
             model.page.pane == "card-match" -> model.cardMatch?.let { match -> item { CardConfirm(model, match, palette) } }
+            photo -> {
+                item { Heading(pluralStringResource(R.plurals.cards_count, model.page.rows.size, model.page.rows.size), palette) }
+                items(model.page.rows, key = { "card:" + it.word("id") }) { row -> CardRow(model, row, cardBrief(row, unsure), palette, 56) { model.detail(row) } }
+            }
             scan == null -> {
                 if (!corner || model.page.rows.isEmpty()) item { CardCapture(model, palette, stringResource(R.string.cards_lead), squares = true) }
                 if (model.page.rows.isNotEmpty()) item {
@@ -189,10 +201,10 @@ private val NativeViewsModel.shownLocale: Locale get() = Locale.forLanguageTag(d
     }
 }
 
-@Composable private fun CardRow(model: NativeViewsModel, row: JsonObject, lines: List<String>, palette: NativePalette, open: () -> Unit) {
+@Composable private fun CardRow(model: NativeViewsModel, row: JsonObject, lines: List<String>, palette: NativePalette, width: Int = 80, open: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(enabled = !model.busy, role = Role.Button, onClick = open).heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(80.dp)) { row.word("thumb")?.let { NativePicture(model, it, false, description = row.word("title")) } ?: SharedIcon("art", palette.muted) }
+        Box(Modifier.width(width.dp)) { row.word("thumb")?.let { NativePicture(model, it, false, description = row.word("title")) } ?: SharedIcon("art", palette.muted) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Label(row.word("title").orEmpty(), palette.text)
             lines.filter(String::isNotBlank).forEach { Label(it, palette.muted) }
@@ -288,6 +300,19 @@ internal fun cardVariants(scan: JsonObject, known: List<String>): List<String> {
         if (change != null) NativeButton(stringResource(R.string.cards_other), "search", palette, !model.busy) { model.otherCards() }
         CardEnd(model, palette)
     }
+}
+
+/** What the scans of one photo share; null for a photo of one card, and from an HMCards before 0.09.0. */
+internal fun cardPhoto(scan: JsonObject) = scan.word("together")
+/** The scans of one photo among the last ones, in the order the cards lay. */
+internal fun cardsOf(scans: List<JsonObject>, together: String) = scans.filter { cardPhoto(it) == together }
+/** A certain card whose value is still being asked for. */
+internal fun cardLate(scan: JsonObject) = scan.word("state") == "matches"
+/** What stands under the name in a list of many: the value, and what the person should know of it. */
+internal fun cardBrief(scan: JsonObject, unsure: String) = when (scan.word("state")) {
+    "unsure" -> listOf(unsure)
+    "saved" -> listOfNotNull(scan.word("value"), scan.word("message"))
+    else -> listOfNotNull(scan.word("value"))
 }
 
 /** A card's facts wait in a fold under its price. A Pokémon that is no card has no value, and all it has is shown. */

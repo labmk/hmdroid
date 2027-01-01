@@ -33,6 +33,11 @@
     <string name="cards_variant_help">Holo: Das Bild glänzt. Reverse Holo: Alles außer dem Bild glänzt. Erste Edition: eine kleine 1 neben dem Bild.</string>
     <string name="cards_open">In der Sammlung öffnen</string>
     <string name="cards_other">Andere Karte</string>
+    <string name="cards_unsure">Unsicher. Zum Vergleichen antippen.</string>
+    <plurals name="cards_count">
+        <item quantity="one">%d Karte</item>
+        <item quantity="other">%d Karten</item>
+    </plurals>
     <string name="cards_about">Über diese Karte</string>
     <string name="cards_mine">Zu meiner Sammlung</string>
     <string name="cards_nobody">Noch kein Kind im Haushalt. Ein Admin legt Personen in HMC an.</string>
