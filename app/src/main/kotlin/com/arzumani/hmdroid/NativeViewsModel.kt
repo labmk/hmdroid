@@ -35,7 +35,8 @@ internal data class NativePage(val kind: String, val rows: List<JsonObject>, val
     fun filtered(key: String, value: String?) =
         queried(filters = if (value == null) filters - key else filters + (key to value))
 }
-internal class NativeDraft(val declaration: JsonObject, val item: JsonObject?, val creatingChoice: String? = null, val carried: CarriedDraft? = null) {
+internal class NativeDraft(val declaration: JsonObject, val item: JsonObject?, val creatingChoice: String? = null, val carried: CarriedDraft? = null,
+    val treePerson: TreePersonForm? = null) {
     val fields = declaration.objects("form")
     val values = mutableStateMapOf<String, String>()
     val files = mutableStateMapOf<String, List<android.net.Uri>>()
@@ -53,6 +54,7 @@ internal class NativeDraft(val declaration: JsonObject, val item: JsonObject?, v
         } ?: if (field.word("type") == "bool") "false" else ""
     } }
     fun body(): JsonObject? {
+        if (treePerson?.accepts(values["rel"], values["person"]) == false) return null
         val result = mutableMapOf<String, JsonElement>()
         fields.forEach { f ->
             val key = f.word("key")!!; val value = values[key].orEmpty(); val type = f.word("type")
@@ -105,7 +107,9 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
             try { reader.capture(kind, item.word("id")!!) }
             catch (_: Exception) { updateCarriedStatus(); error = R.string.carried_wait_sync; return null }
         } else null
-        return NativeDraft(action, capture?.item ?: item, carried = capture)
+        val source = capture?.item ?: item
+        val treePerson = if (document.app == "hmtree" && kind == "person" && source != null) TreePersonForm.of(action, source) else null
+        return NativeDraft(action, source, carried = capture, treePerson = treePerson)
     }
     private fun recreationAction(operation: JsonObject): JsonObject? = document.entity(operation.word("kind")!!).objects("actions")
         .firstOrNull { it.word("method") == "POST" && "{id}" !in it.word("path").orEmpty() && !it.flag("many") && supportsNativeForm(it) }
@@ -182,6 +186,39 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
     fun itemOptions(field: JsonObject, query: String, result: (List<JsonObject>) -> Unit) {
         job { val rows = client.listAll(field.word("of")!!, if (query.isBlank()) emptyMap() else mapOf("q" to query)); ({ result(rows) }) }
     }
+    fun treePersonOptions(form: NativeDraft, query: String, result: (List<TreePersonChoice>) -> Unit) {
+        val purpose = form.treePerson ?: return
+        val relation = form.values["rel"]
+        val open = page.filters["tree"]
+        val entity = document.entity("person")
+        val title = entity.objects("fields").firstOrNull { it.word("role") == "title" }?.word("key").orEmpty()
+        job {
+            val choices = if (purpose.relatives != null) {
+                purpose.relatives[relation].orEmpty().mapNotNull { id ->
+                    val person = try { client.detail("person", id) }
+                    catch (e: HttpException) { if (e.status in setOf(403, 404)) return@mapNotNull null else throw e }
+                    TreePersonChoice(id, person.word(title) ?: id)
+                }
+            } else {
+                val list = entity["list"]!!.jsonObject
+                val treeFilter = list.objects("filters").firstOrNull { it.word("key") == "tree" && it.word("path") != null }
+                val names = treeFilter?.let { readChoices("person", it).first.objects("items") }.orEmpty()
+                    .associate { it.word("id")!! to it.word("title")!! }
+                val tree = open?.takeIf { it in names }
+                val parameters = if (query.isBlank() || !list.flag("search")) emptyMap() else mapOf("q" to query)
+                // Search the open tree separately before the global search, which can cap its results.
+                val near = tree?.let { client.listAll("person", parameters, mapOf("tree" to it)) }.orEmpty()
+                val nearIds = near.mapNotNull { it.word("id") }.toSet()
+                (near + client.listAll("person", parameters)).once().mapNotNull { person ->
+                    val id = person.word("id")!!.takeUnless { it == purpose.subject } ?: return@mapNotNull null
+                    val life = person.word("life")?.takeIf { it.isNotBlank() } ?: person.word("born")?.take(4)
+                    val trees = if (id in nearIds) emptyList() else person.treeReferences("tree", "tree").mapNotNull(names::get)
+                    TreePersonChoice(id, person.word(title) ?: id, (listOfNotNull(life) + trees).joinToString(", "))
+                }
+            }
+            ({ if (draft === form) result(choices) })
+        }
+    }
     fun pickFiles(form: NativeDraft, field: JsonObject, uris: List<android.net.Uri>) {
         val reader = client.carried?.takeUnless { carried -> carried.store.removed ||
             tripAction?.first?.let { !carried.declares(it) } == true
@@ -254,7 +291,14 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
         if (filter.word("seen") != null && connected()) try {
             return ViewsClient(client.app, client.views).choices(kind, key) to true
         } catch (_: java.io.IOException) { }
-        return client.choices(kind, key) to false
+        val answer = client.choices(kind, key)
+        val reader = client.carried
+        if (document.app == "hmtree" && key == "tree" && reader?.carries("tree") == true) {
+            // The local tree entity includes management rows. The live picker and tabs include active trees only.
+            val active = answer.objects("items").filterNot { reader.detail("tree", it.word("id")!!)?.flag("archived") == true }
+            return JsonObject(answer + ("items" to JsonArray(active))) to false
+        }
+        return answer to false
     }
     private fun counts(answer: JsonObject): Map<String?, Int> =
         (listOf<Pair<String?, Int?>>(null to answer.word("unread")?.toIntOrNull()) + answer.objects("items").map { it.word("id") to it.word("unread")?.toIntOrNull() })
@@ -1096,7 +1140,10 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
             // Cards are one child's: the one looked at last, else the first.
             val child = if (hasCardTabs && current.kind == "card" && current.item == null && "child" !in current.filters)
                 (children ?: options["child"]).orEmpty().let { all -> all.firstOrNull { it.word("id") == childChoice.getString(document.app, null) } ?: all.firstOrNull() }?.word("id") else null
-            val effective = current.copy(filters = current.filters + (if (child != null) mapOf("child" to child) else emptyMap()) + options.filter { (key, values) -> values.size == 1 && key !in current.filters && (client.carried == null || document.entity(current.kind).objects("fields").any { it.word("key") == key }) }.mapValues { it.value.single().word("id")!! })
+            val selectedTree = current.filters["tree"]
+            val filters = if (document.app == "hmtree" && selectedTree != null && options["tree"]?.none { it.word("id") == selectedTree } == true)
+                current.filters - "tree" else current.filters
+            val effective = current.copy(filters = filters + (if (child != null) mapOf("child" to child) else emptyMap()) + options.filter { (key, values) -> values.size == 1 && key !in filters && (client.carried == null || document.entity(current.kind).objects("fields").any { it.word("key") == key }) }.mapValues { it.value.single().word("id")!! })
             var copy = false
             val treeRoot = document.app == "hmtree" && current.kind == "person" && current.item == null
             val matches = if (current.item != null) readMatches(current.kind, current.item) else emptyList()

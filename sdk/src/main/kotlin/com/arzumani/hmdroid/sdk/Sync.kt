@@ -56,7 +56,7 @@ class SyncClient(private val app: AppClient) {
                     checkSync(("class" in f) == ("at" in f))
                     if ("class" in f) checkSync(f.text("class") in classes && f.flag("optional") &&
                         (f["at"] == JsonNull || f.text("at")?.let { runCatching { java.time.Instant.parse(it) }.isSuccess } == true))
-                    if (runCatching { relative(app.base, f.text("path") ?: invalidSync()) }.isFailure) invalidSync()
+                    if (runCatching { resourcePath(app.base, f.text("path") ?: invalidSync()) }.isFailure) invalidSync()
                     checkSync(f.text("sha256")?.matches(Regex("[0-9a-f]{64}")) == true)
                     f.revision("bytes")
                     checkSync(f.text("mime")?.matches(Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+")) == true)

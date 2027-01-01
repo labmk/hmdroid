@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="tree_person_actions">Aktionen zur Person</string>
+    <string name="tree_clear_selection">Auswahl aufheben</string>
+    <string name="tree_choose_relation">Wählen Sie zuerst die Beziehung</string>
+    <string name="tree_no_relatives">Keine Beziehungen zum Entfernen</string>
+    <string name="tree_archived_count">%1$s, archiviert</string>
+    <plurals name="tree_people_count">
+        <item quantity="one">%d Person</item>
+        <item quantity="other">%d Personen</item>
+    </plurals>
     <string name="cards_lead">Fotografiere die Vorderseite einer Karte. Schräg ist gut, dann spiegelt nichts.</string>
     <string name="cards_photo">Scannen</string>
     <string name="cards_library">Auswählen</string>

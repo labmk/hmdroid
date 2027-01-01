@@ -161,7 +161,7 @@ def run(env):
             find('Invented first trip')
         home();tap('HMTrip');tap('Map');find('The whole trip');capture('offline-bundled-map')
         passed('offline-original-export-pass-and-bundled-map')
-        home();tap('HMTree');find('Invented Ada',timeout=70);scroll('Invented Ada');tap('Invented Ada');scroll('Edit');tap('Edit')
+        home();tap('HMTree');find('Invented Ada',timeout=70);scroll('Invented Ada');tap('Invented Ada');tap('Person actions');tap('Edit')
         scroll('Note input');write('Note input','Offline durable note');back();scroll('Save');tap('Save');find('Pending on this device')
         wait(lambda: any(o['state']=='queued' for o in operations('hmtree')))
         cold();find('HMTree',timeout=70);tap('HMTree');find('Invented Ada');scroll('Invented Ada');tap('Invented Ada');scroll('Offline durable note')
@@ -170,7 +170,7 @@ def run(env):
         writes=fixture['writes'];assert len(writes)==1 and writes[0]['key'] and writes[0]['match']=='"1"'
         assert fixture['data']['hmtree']['person'][0]['note']=='Offline durable note'
         passed('reconnect-sends-one-idempotent-conditional-write')
-        offline();home();tap('HMTree');find('Invented Ada',timeout=70);scroll('Invented Ada');tap('Invented Ada');scroll('Edit');tap('Edit')
+        offline();home();tap('HMTree');find('Invented Ada',timeout=70);scroll('Invented Ada');tap('Invented Ada');tap('Person actions');tap('Edit')
         scroll('Note input');write('Note input','Lost answer note');back();scroll('Save');tap('Save');find('Pending on this device')
         before_lost=fixture['rev']['hmtree'];before_writes=len(fixture['writes']);fixture['faults']['lost']=True
         online();wait(lambda:len(fixture['writes'])>before_writes)
@@ -181,7 +181,7 @@ def run(env):
         assert fixture['rev']['hmtree']==before_lost+1
         passed('lost-answer-restart-replays-frozen-request-with-one-server-change')
         def edit(note):
-            home();tap('HMTree');find('Invented Ada',timeout=70);scroll('Invented Ada');tap('Invented Ada');scroll('Edit');tap('Edit')
+            home();tap('HMTree');find('Invented Ada',timeout=70);scroll('Invented Ada');tap('Invented Ada');tap('Person actions');tap('Edit')
             scroll('Note input');write('Note input',note);back();scroll('Save');tap('Save')
         # Another author changes the same field meanwhile: the latest change to arrive wins, without a question.
         offline();edit('My later note');find('Pending on this device')

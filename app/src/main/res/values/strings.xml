@@ -124,6 +124,15 @@
     <string name="native_list">List</string>
     <string name="native_gallery">Gallery</string>
     <string name="tree_tab">Tree</string>
+    <string name="tree_person_actions">Person actions</string>
+    <string name="tree_clear_selection">Clear selection</string>
+    <string name="tree_choose_relation">Choose the relationship first</string>
+    <string name="tree_no_relatives">No relatives to remove</string>
+    <string name="tree_archived_count">%1$s, archived</string>
+    <plurals name="tree_people_count">
+        <item quantity="one">%d person</item>
+        <item quantity="other">%d people</item>
+    </plurals>
     <string name="tree_settings">Tree settings</string>
     <string name="native_timeline">Timeline</string>
     <string name="native_map">Map</string>

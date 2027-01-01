@@ -245,6 +245,17 @@
     <string name="trip_barcode_unavailable">Штрихкод недоступен</string>
     <string name="trip_open_pass">Открыть оригинал посадочного талона</string>
     <string name="tree_tab">Дерево</string>
+    <string name="tree_person_actions">Действия с человеком</string>
+    <string name="tree_clear_selection">Снять выбор</string>
+    <string name="tree_choose_relation">Сначала выберите родство</string>
+    <string name="tree_no_relatives">Нет родственных связей для удаления</string>
+    <string name="tree_archived_count">%1$s, в архиве</string>
+    <plurals name="tree_people_count">
+        <item quantity="one">%d человек</item>
+        <item quantity="few">%d человека</item>
+        <item quantity="many">%d человек</item>
+        <item quantity="other">%d человека</item>
+    </plurals>
     <string name="tree_settings">Настройки дерева</string>
     <string name="add_app">Добавить приложение</string>
     <string name="app_store">Магазин приложений</string>
