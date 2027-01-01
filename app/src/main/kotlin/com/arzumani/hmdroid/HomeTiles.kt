@@ -16,6 +16,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.*
@@ -24,9 +25,27 @@ import kotlinx.coroutines.withContext
 
 // Home and the bar are paper (hmkit design/style.md): the same tiles as the web, no box or colour round a control.
 private val TILE = RoundedCornerShape(12.dp)
+private val TILE_WORD_SEPARATOR = Regex("[\\p{Z}\\s]+")
 
-@Composable internal fun TileName(text: String, ink: Color) = BasicText(text, modifier = Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
-    style = TextStyle(color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, hyphens = Hyphens.None, lineBreak = LineBreak.Heading))
+@Composable internal fun TileName(text: String, ink: Color) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val widthPx = constraints.maxWidth
+        val (fontSize, maxLines) = remember(measurer, text, widthPx) {
+            val words = text.split(TILE_WORD_SEPARATOR).filter(String::isNotEmpty)
+            fun wordsFit(size: TextUnit) = words.all { word ->
+                measurer.measure(word, style = TextStyle(fontSize = size, fontWeight = FontWeight.SemiBold),
+                    softWrap = false, maxLines = 1).size.width <= widthPx
+            }
+            // Only shrink when a word itself would split. Keep the system's font scale at every size.
+            val fitted = (28 downTo 21).asSequence().map { (it * .5f).sp }.firstOrNull(::wordsFit)
+            (fitted ?: 10.5.sp) to if (words.size <= 1 || fitted == null) 1 else 2
+        }
+        BasicText(text, modifier = Modifier.fillMaxWidth(), maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+            style = TextStyle(color = ink, fontSize = fontSize, fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center, hyphens = Hyphens.None, lineBreak = LineBreak.Heading))
+    }
+}
 
 /** The app's own artwork, or its first letter while there is none. The count sits on the corner. */
 @Composable internal fun AppTile(model: SessionModel, app: LauncherApp, raised: Color, ink: Color, count: @Composable () -> Unit) {

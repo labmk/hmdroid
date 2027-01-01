@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.20.3
+
+- Keep Home app names on word boundaries at large text sizes, with the full name available to screen readers.
+
 ## 1.20.2
 
 - Explain that New album in HMFoto needs at least one photo, and ask for confirmation before signing out of HMC.
