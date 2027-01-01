@@ -1,5 +1,6 @@
 package com.arzumani.hmdroid
 
+import android.app.AlertDialog
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
@@ -491,10 +492,21 @@ private fun listPageTreeTabs(model: NativeViewsModel, form: NativeDraft?) =
         model.months.forEach { month -> NativeButton("${EuropeanFormats.dateValue(month.word("key").orEmpty())} · ${month.word("count")}", null, palette, !model.busy) { model.month(month.word("key")!!) } }
     }
 }
-@Composable private fun NativeSelectionActions(model: NativeViewsModel, palette: NativePalette) {
-    val enabled = !model.busy && model.selection.isNotEmpty()
+@Composable internal fun NativeSelectionActions(model: NativeViewsModel, palette: NativePalette, floating: Boolean = false) {
+    val context = LocalContext.current
+    val hasSelection = model.selection.isNotEmpty()
     model.entity.objects("actions").filter { supportsNativeForm(it) && it.flag("many") }.forEach { action ->
-        NativeButton(model.document.text(action["label"]) ?: action.word("id").orEmpty(), "edit", palette, enabled) { model.chooseAction(action) }
+        val label = model.document.text(action["label"]) ?: action.word("id").orEmpty()
+        val newAlbum = model.isHmFoto && action.word("id") == "album-new"
+        val enabled = !model.busy && (hasSelection || newAlbum)
+        val choose: () -> Unit = {
+            if (newAlbum && model.selection.isEmpty()) {
+                model.showDialog(AlertDialog.Builder(context).setTitle(label)
+                    .setMessage(R.string.albums_choose_photo).setPositiveButton(R.string.ok, null).create())
+            } else model.chooseAction(action)
+        }
+        if (floating) BarText(label, palette, enabled = enabled, action = choose)
+        else NativeButton(label, "edit", palette, enabled, action = choose)
     }
 }
 @Composable private fun NativeAskPanel(model: NativeViewsModel, palette: NativePalette) {

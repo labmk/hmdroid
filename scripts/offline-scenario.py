@@ -274,7 +274,7 @@ def run(env):
         cold();find('HMTrip',timeout=70);wait(lambda:not private(),10)
         tap('HMTrip');tap('Documents');find('PDF kit');adb('shell','run-as','com.arzumani.hmdroid.probe','rm','-f','cache/viewed.json');tap('PDF kit');receive_file('kit')
         assert len(private())==1,private()
-        home();tap('Sign out');find('Username');assert not private(),private()
+        home();env['sign_out']();assert not private(),private()
         passed('private-copies-end-with-the-session-and-at-restart')
         log=adb('logcat','-d','-s','hmc-main-io:E').decode()
         assert 'hmc-main-io' not in log.replace('beginning of','') ,log[-2000:]

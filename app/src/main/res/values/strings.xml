@@ -34,6 +34,8 @@
     <string name="hold_to_show">Hold to show passphrase</string>
     <string name="sign_in">Sign in</string>
     <string name="sign_out">Sign out</string>
+    <string name="sign_out_question">Sign out of HMC?</string>
+    <string name="sign_out_note">You need your passphrase to sign in again.</string>
     <string name="working">Working…</string>
     <string name="connecting">Connecting…</string>
     <string name="https_default">HTTPS is used when no address prefix is entered.</string>
@@ -211,6 +213,7 @@
     <string name="native_next_photo">Next photo</string>
     <string name="native_photo_preview">Photo preview</string>
     <string name="native_photo_select">Select</string>
+    <string name="albums_choose_photo">Choose at least one photo.</string>
     <string name="trip_archived">Archived</string>
     <string name="trip_start">Start a trip</string>
     <string name="trip_kit">PDF kit</string>
