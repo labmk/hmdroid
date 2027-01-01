@@ -669,7 +669,7 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
         job { client.act(kind, action.word("id")!!, id, form = body); ({ calendar.refresh() }) }
     }
     val isCardScan get() = document.app == "hmcards" && page.kind == "scan" && page.layout == "custom:hmcards.scan" &&
-        page.pane in setOf("content", "card-match", "card-others")
+        page.pane in setOf("content", "card-match", "card-others", "card-photo")
     private val scans = ViewsClient(client.app, document)
     var cardMatches by mutableStateOf<List<JsonObject>>(emptyList()); private set
     var cardMatch by mutableStateOf<JsonObject?>(null); private set
@@ -706,15 +706,24 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
                 if (response["status"]!!.jsonPrimitive.int !in setOf(200, 201)) throw ProtocolException("Photo was not staged")
                 scans.act("scan", "new", form = buildJsonObject { put("photo", id); place?.let { put("place", it) } }) as JsonObject
             } finally { copy.delete(); if (own) discardPhoto(photo) }
-            val matches = readMatches("scan", scan)
+            val together = cardPhoto(scan)
+            val rows = together?.let(::readPhoto).orEmpty()
+            val matches = if (together == null) readMatches("scan", scan) else emptyList()
             ({
                 if (current.item == null) back += current.copy(dirty = true)
+                if (together != null) {
+                    page = NativePage("scan", rows, null, null, emptyMap(), mapOf("photo" to together), nativeLayout("scan"), pane = "card-photo"); clearMode()
+                    return@job
+                }
                 // The camera stands on Cards too: a scan is a page of its own kind, whatever was on screen.
                 page = if (current.kind == "scan") current.copy(item = scan, pane = "content") else NativePage("scan", emptyList(), null, scan, emptyMap(), emptyMap(), nativeLayout("scan"))
                 clearMode(); cardMatches = matches
             })
         }
     }
+    /** The scans of one photo, read live: a card may have been chosen, collected or ended on its own page. */
+    private fun readPhoto(together: String) = cardsOf(scans.list("scan").objects("items").once(), together)
+    fun refreshPhoto() { if (page.pane == "card-photo" && !busy && !reloading) reloadQuietly() }
     fun findCard(text: String) {
         val scan = page.item?.word("id") ?: return
         val query = text.trim()
@@ -1121,6 +1130,14 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
                         else -> current.copy(rows = rows, item = null, pane = "album", dirty = false)
                     }
                 })
+            }
+            return
+        }
+        if (page.pane == "card-photo") {
+            val current = page
+            job {
+                val rows = readPhoto(current.parameters.getValue("photo"))
+                ({ page = current.copy(rows = rows, dirty = false); if (rows.isEmpty()) goBack() })
             }
             return
         }

@@ -46,4 +46,14 @@ class CardScanTest {
         assertNull(CardPlace.text(91.0, 0.0)); assertNull(CardPlace.text(0.0, 180.1)); assertNull(CardPlace.text(Double.NaN, 0.0))
         assertNull(CardPlace.inPhoto(0.0, 0.0)); assertEquals("0.00000,13.40500", CardPlace.inPhoto(0.0, 13.405))
     }
+
+    @Test fun thePhotosCardsAreOneListInTheirOrder() {
+        fun one(id: String, photo: String?, state: String = "confirmed") = buildJsonObject { put("id", id); put("together", photo); put("state", state); put("value", "€2"); put("message", "In a collection.") }
+        val scans = listOf(one("a", "p"), one("b", null), one("c", "q"), one("d", "p", "unsure"), one("e", "p", "matches"), one("f", "p", "saved"))
+        assertEquals(listOf("a", "d", "e", "f"), cardsOf(scans, "p").map { it.word("id") })
+        assertNull(cardPhoto(scans[1])); assertNull(cardPhoto(JsonObject(emptyMap())))
+        assertEquals(listOf("e"), scans.filter(::cardLate).map { it.word("id") })
+        assertEquals(listOf("€2"), cardBrief(scans[0], "?")); assertEquals(listOf("?"), cardBrief(scans[3], "?"))
+        assertEquals(listOf("€2", "In a collection."), cardBrief(scans[5], "?"))
+    }
 }

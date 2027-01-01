@@ -22,7 +22,7 @@ def configure(mock, requests):
     views = {'schema': 'hm-views/1', 'entities': [
         {'kind': 'scan', 'title': word('Scan'), 'icon': 'search', 'list': {'path': 'api/hm/scans', 'page': 'none', 'preview': 'picture'}, 'detail': {'path': 'api/hm/scans/{id}'},
          'fields': [*head, field('message', 'text', 'subtitle'), field('at', 'datetime', 'date'),
-                    field('state', 'enum', choices=['matches', 'unsure', 'none', 'retake', 'confirmed', 'saved']), *card, field('card', 'ref', of='card')],
+                    field('state', 'enum', choices=['matches', 'unsure', 'none', 'retake', 'confirmed', 'saved']), *card, field('card', 'ref', of='card'), field('together', 'text')],
          'layouts': ['custom:hmcards.scan', 'list'], 'actions': [
             {'id': 'new', 'method': 'POST', 'path': 'api/hm/items/scan', 'label': word('Scan a card'), 'form': [{'key': 'photo', 'type': 'file', 'label': 'Photo', 'accepts': ['image/jpeg'], 'max_bytes': 15728640}, {'key': 'place', 'type': 'string', 'label': 'Place'}]},
             {'id': 'change', 'method': 'PATCH', 'path': 'api/hm/items/scan/{id}', 'label': word('Change'), 'form': pick, 'when': {'state': ['confirmed']}},
@@ -44,7 +44,7 @@ def configure(mock, requests):
     mock.DEMO_CONTRACT.update(contract='2.30', app='hmcards', name='HMCards', entities=['scan', 'match', 'card', 'child'], views='api/hm/views',
                               ingest={'url': 'api/v1/ingest', 'accepts': ['application/pdf'], 'hints': ['card'], 'into': ['card']},
                               sync={'url': 'api/hm/sync', 'kinds': ['card', 'child'], 'stage': 'api/v1/stage'})
-    state = {'scans': [], 'count': 0, 'rev': 2, 'only': None, 'older': False, 'certain': False,
+    state = {'scans': [], 'count': 0, 'rev': 2, 'only': None, 'older': False, 'certain': False, 'several': False,
              'rows': {f'hm://hmcards/child/{n}': (n, {'id': str(n), 'name': name, 'cards': 0, 'order': n}) for n, name in enumerate(['Invented Anna', 'Invented Ben'], 1)}, 'photos': [], 'mutex': threading.RLock()}
     def picture(n): return {'thumb': f'api/hm/picture/{n}.png', 'picture': f'api/hm/picture/{n}.png'}
     def match(scan, n, title): return {'id': f'{scan}-{n}', 'title': title, 'line': f'Invented set · {n}/99', 'alongside': 'Invented Karte' if n == 1 else None,
@@ -72,6 +72,10 @@ def configure(mock, requests):
         if method == 'GET':
             if parts == ['views']: return handler.send(200, older if state['older'] else views)
             if parts[0] == 'picture': return handler.send(200, picture_bytes(int(parts[1].split('.')[0])), 'image/png')
+            if parts == ['scans'] and state['several']:       # one value comes only after the list was read once
+                shown = copy.deepcopy(state['scans']); late = next((s for s in state['scans'] if s['state'] == 'matches'), None)
+                if late: result(late, 2, 'German', 'normal')
+                return handler.send(200, {'items': shown[::-1], 'next': None})
             if parts == ['scans']: return handler.send(200, {'items': list(reversed(state['scans'])), 'next': None})
             if parts[0] == 'scans' and scan_of(parts[1]): return handler.send(200, scan_of(parts[1]))
             if parts == ['matches']:
@@ -97,6 +101,14 @@ def configure(mock, requests):
                 fresh = {'id': f"s{state['count']}", 'at': f"2026-12-24T10:00:0{state['count']}Z", 'title': 'Card', 'state': 'retake' if again else 'unsure',
                          'place': dict(zip(['lat', 'lon'], map(float, body['place'].split(',')))) if 'place' in body else None,
                          'message': 'The invented photo is too dark.' if again else 'Invented lead: check the number.'}
+                if state['several']:
+                    made = []
+                    for n, kind in enumerate([1, 0, 1, 2, 1], 1):
+                        one = {**fresh, 'id': f'p{n}', 'title': {0: 'Invented Wolf', 1: 'Invented Fox', 2: 'Invented Fox star'}[kind], 'together': 'p', **picture(n)}
+                        if kind == 1: result(one, 1, 'German', 'normal')
+                        if kind == 2: one['state'] = 'matches'
+                        made.append(one)
+                    state['scans'] += made[::-1]; return handler.send(201, made[0])
                 if state['certain']: result(fresh, 1, 'German', 'normal')
                 state['scans'].append(fresh); return handler.send(201, fresh)
             if method == 'POST' and parts[:2] == ['items', 'match']:
