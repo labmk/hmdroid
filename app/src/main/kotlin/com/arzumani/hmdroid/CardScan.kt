@@ -27,6 +27,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -242,16 +246,17 @@ private val NativeViewsModel.shownLocale: Locale get() = Locale.forLanguageTag(d
     val language = scan.word("language")?.let { cardLanguage(it, model.shownLocale) }
     val variant = scan.word("variant")?.let { cardVariant(it) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        CardPicture(model, scan)
+        val folded = cardFolded(scan)
+        if (!folded) CardPicture(model, scan)
         Heading(scan.word("title").orEmpty(), palette)
         Label(listOfNotNull(scan.word("set"), scan.word("number"), language, variant).joinToString(" · "), palette.muted)
         listOfNotNull(scan.word("alongside"), scan.word("shown_as")).forEach { Label(it, palette.muted) }
         scan.word("value")?.let { Heading(it, palette) }
         scan.word("value_note")?.let { Label(it, palette.muted) }
-        scan.word("description")?.let { Label(it, palette.text) }
-        for (key in listOf("types", "height", "weight", "evolution")) scan.word(key)?.let {
-            Label(model.document.fieldLabel("scan", key) + ": " + it, palette.text)
-        }
+        if (folded) {
+            if ((scan.word("picture") ?: scan.word("thumb")) != null) CardFold(scan.word("id") + "-picture", stringResource(R.string.cards_picture), palette) { CardPicture(model, scan) }
+            CardFold(scan.word("id") + "-about", stringResource(R.string.cards_about), palette) { CardFacts(model, scan, palette) }
+        } else CardFacts(model, scan, palette)
         (scan["place"] as? JsonObject)?.let {
             Label(model.document.fieldLabel("scan", "place") + ": ${it.word("lat")} · ${it.word("lon")}", palette.text)
             PlaceButton(it, palette)
@@ -259,8 +264,31 @@ private val NativeViewsModel.shownLocale: Locale get() = Locale.forLanguageTag(d
         val saved = scan.word("card")
         if (saved != null) NativeButton(stringResource(R.string.cards_open), "archive", palette, !model.busy) { model.openCollected(saved) }
         else if (scan.word("state") == "confirmed") CardCollect(model, palette)
-        CardCapture(model, palette, stringResource(R.string.cards_next))
         CardEnd(model, palette)
+    }
+}
+
+/** A card's picture and facts wait in folds under its price: the person holds the card. A Pokémon that is no card has no
+ *  value, and all it has is shown. */
+internal fun cardFolded(scan: JsonObject) = scan.word("value") != null
+
+@Composable private fun CardFacts(model: NativeViewsModel, scan: JsonObject, palette: NativePalette) = Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    scan.word("description")?.let { Label(it, palette.text) }
+    for (key in listOf("types", "height", "weight", "evolution")) scan.word(key)?.let {
+        Label(model.document.fieldLabel("scan", key) + ": " + it, palette.text)
+    }
+}
+
+@Composable private fun CardFold(id: String, title: String, palette: NativePalette, content: @Composable () -> Unit) {
+    var open by rememberSaveable(id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { open = !open }
+            .semantics(mergeDescendants = true) { if (open) collapse { open = false; true } else expand { open = true; true } }
+            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BasicText(if (open) "⌄" else "›", Modifier.width(16.dp).clearAndSetSemantics {}, TextStyle(color = palette.muted, fontSize = 18.sp))
+            BasicText(title, Modifier.weight(1f), TextStyle(color = palette.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
+        }
+        if (open) content()
     }
 }
 

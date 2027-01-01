@@ -1,5 +1,6 @@
 package com.arzumani.hmdroid
 
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Locale
@@ -17,6 +18,12 @@ class CardScanTest {
         for (state in listOf("confirmed", "saved")) assertEquals(CardStep.RESULT, cardStep(state))
         assertEquals(CardStep.MESSAGE, cardStep("later"))
         assertEquals(CardStep.MESSAGE, cardStep(null))
+    }
+
+    @Test fun onlyAPricedOrUnpricedCardIsFolded() {
+        fun scan(value: JsonElement) = JsonObject(mapOf("state" to JsonPrimitive("saved"), "value" to value))
+        assertTrue(cardFolded(scan(JsonPrimitive("€0.05")))); assertTrue(cardFolded(scan(JsonPrimitive("No price available"))))
+        assertFalse(cardFolded(scan(JsonNull)))      // a Pokémon that is no card
     }
 
     @Test fun aLanguageIsNamedInTheReadersOwn() {

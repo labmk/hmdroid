@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.20.0
+
+- A confirmed card shows its name, set and price first. Its picture and facts open from folds; the link to scan the next card is gone.
+
 ## 1.19.4
 
 - Group HMTree person actions in one menu, put the open tree first in the picker, and show readable counts and the current archive action in Trees.

@@ -68,6 +68,10 @@ def run(env):
     back();find('Which one is it?');press('Invented Fox star');press('English');press('Holo');capture('confirm-light');press('Confirm');find('about €12.30, 2026-12-23')
     assert writes()[sent:]==[('POST','items/match/s2-2',{'language':'English','variant':'holo'})],writes()
     found=labels();assert 'Invented set · 2/99 · English · Holo' in found and 'Which one is it?' not in found,found;capture('value-light')
+    # The picture and the facts wait in closed folds, and nothing asks for the next card.
+    about='An invented fox with three tails.';assert about not in found and 'Scan the next card' not in found,found
+    press('About this card');wait(lambda:about in labels(),'the facts');capture('about-light');press('About this card');wait(lambda:about not in labels(),'the closed facts')
+    press('Picture');wait(lambda:labels().count('Invented Fox star')>1,'the picture');capture('picture-light');press('Picture')
     passed('a-value-appears-only-after-card-language-and-variant-are-confirmed')
     sent=len(writes());scroll('Add to a collection');scroll('Invented Anna');scroll('Invented Ben');assert editor() is None,'A collection can still be typed';capture('collect-light');tap('Invented Ben')
     scroll('Open in the collection')
@@ -121,7 +125,7 @@ def run(env):
         tap('HMCards');wait(lambda:'Invented Anna' in labels(),'the own tab');assert 'Invented Ben' not in labels();capture('start-dark-large-german');tap('Scans');find('Letzte Scans');press('Invented lead: check the number.')
         find('Welche ist es?');capture('matches-dark-large-german');press('Invented Fox star');press('Deutsch');press('Erste Edition');scroll('Bestätigen');capture('confirm-dark-large-german')
         sent=len(writes());press('Bestätigen');scroll('about €12.30, 2026-12-23');assert writes()[sent:]==[('POST','items/match/s4-2',{'language':'German','variant':'first edition'})],writes()[sent:]
-        capture('value-dark-large-german');scroll('Auf der Karte zeigen');scroll('Nächste Karte scannen');scroll('Beenden');sent=len(writes());press('Zu meiner Sammlung');scroll('In der Sammlung öffnen');assert writes()[sent:]==[('POST','items/collect/s4',{'child':'1'})],writes()[sent:]
+        capture('value-dark-large-german');scroll('Auf der Karte zeigen');scroll('Beenden');sent=len(writes());press('Zu meiner Sammlung');scroll('In der Sammlung öffnen');assert writes()[sent:]==[('POST','items/collect/s4',{'child':'1'})],writes()[sent:]
         passed('german-words-in-dark-at-the-largest-text-reach-every-control')
     finally:
         adb('shell','settings','put','system','font_scale','1.0' if font=='null' else font);adb('shell','cmd','uimode','night','no')
