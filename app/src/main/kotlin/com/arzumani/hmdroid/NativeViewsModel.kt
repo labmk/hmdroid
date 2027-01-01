@@ -669,7 +669,7 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
         job { client.act(kind, action.word("id")!!, id, form = body); ({ calendar.refresh() }) }
     }
     val isCardScan get() = document.app == "hmcards" && page.kind == "scan" && page.layout == "custom:hmcards.scan" &&
-        page.pane in setOf("content", "card-match")
+        page.pane in setOf("content", "card-match", "card-others")
     private val scans = ViewsClient(client.app, document)
     var cardMatches by mutableStateOf<List<JsonObject>>(emptyList()); private set
     var cardMatch by mutableStateOf<JsonObject?>(null); private set
@@ -723,18 +723,42 @@ internal class NativeViewsModel(private val context: Context, val client: ViewsC
             ({ cardMatches = matches })
         }
     }
-    fun chooseCard(match: JsonObject) { if (!busy) { back += page; cardMatch = match; page = page.copy(pane = "card-match") } }
+    /** Changes language or variant of the chosen card. An HMCards before 0.08.0 has no such action and asks for both before it shows a value. */
+    val cardChange: JsonObject? get() = document.entity("scan").objects("actions").firstOrNull { it.word("id") == "change" }
+    fun chooseCard(match: JsonObject) {
+        if (busy) return
+        if (cardChange != null) { takeCard(match.word("id") ?: return, JsonObject(emptyMap()), page.pane == "card-others"); return }
+        back += page; cardMatch = match; page = page.copy(pane = "card-match")
+    }
     fun confirmCard(language: String, variant: String) {
-        val match = cardMatch?.word("id") ?: return
+        takeCard(cardMatch?.word("id") ?: return, buildJsonObject { put("language", language); put("variant", variant) }, true)
+    }
+    /** [opened]: the choice stands on a page of its own over the scan, which closes with it. */
+    private fun takeCard(match: String, form: JsonObject, opened: Boolean) {
         val scan = page.item?.word("id") ?: return
         job {
-            scans.act("match", "confirm", match, form = buildJsonObject { put("language", language); put("variant", variant) })
+            scans.act("match", "confirm", match, form = form)
             val result = scans.detail("scan", scan)
             ({
-                if (back.isNotEmpty()) back.removeAt(back.lastIndex)
+                if (opened && back.isNotEmpty()) back.removeAt(back.lastIndex)
                 back.indices.forEach { back[it] = back[it].copy(dirty = true) }
                 page = page.copy(item = result, pane = "content"); clearMode()
             })
+        }
+    }
+    /** The chosen card is not the right one: its other matches, and the search. */
+    fun otherCards() {
+        val scan = page.item?.word("id") ?: return
+        job {
+            val matches = scans.list("match", filters = mapOf("scan" to scan)).objects("items").once()
+            ({ back += page; page = page.copy(pane = "card-others"); cardMatches = matches })
+        }
+    }
+    fun changeCard(key: String, word: String) {
+        val scan = page.item?.word("id") ?: return
+        job {
+            val result = scans.act("scan", "change", scan, form = buildJsonObject { put(key, word) }) as JsonObject
+            ({ back.indices.forEach { back[it] = back[it].copy(dirty = true) }; page = page.copy(item = result); clearMode() })
         }
     }
     fun readCollections() { job { val rows = client.choices("card", "child").objects("items"); ({ cardChildren = rows }) } }

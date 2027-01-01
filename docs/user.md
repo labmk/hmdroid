@@ -120,8 +120,8 @@ further administration are on the web.
 ## Scan a card (HMCards)
 
 1. Take or choose a photo of a card. It is sent upright and bounded, without the original's metadata.
-2. Pick the card from up to three matches, or search by name or number.
-3. Choose language and variant. The value then shows.
+2. The card and its price show. If the app is not sure, tap the card among up to three matches, or search by name or number.
+3. Tap language or variant to change it; the price follows. **Another card** shows the other matches. **About this card** opens the facts.
 4. Add the card to a child's collection. With one child it is added without asking.
 
 - A refused photo shows the reason. The app refuses no photo for blur or angle: the server reads those.

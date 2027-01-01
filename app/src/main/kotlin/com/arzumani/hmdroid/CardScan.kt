@@ -27,6 +27,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -96,7 +100,7 @@ private val NativeViewsModel.shownLocale: Locale get() = Locale.forLanguageTag(d
                     CardRow(model, row, listOfNotNull(row.word("message"), row.word("value").takeIf { cardStep(row.word("state")) == CardStep.RESULT }), palette) { model.detail(row) }
                 }
             }
-            else -> when (cardStep(scan.word("state"))) {
+            else -> when (if (model.page.pane == "card-others") CardStep.PICK else cardStep(scan.word("state"))) {
                 CardStep.AGAIN -> {
                     item { CardCapture(model, palette, scan.word("message").orEmpty()) }
                     item { CardEnd(model, palette) }
@@ -104,14 +108,14 @@ private val NativeViewsModel.shownLocale: Locale get() = Locale.forLanguageTag(d
                 CardStep.PICK -> {
                     item { Column {
                         Heading(stringResource(if (model.cardMatches.isEmpty()) R.string.cards_none else R.string.cards_which), palette)
-                        scan.word("message")?.let { Label(it, palette.muted) }
+                        scan.word("message")?.takeIf { model.page.pane != "card-others" }?.let { Label(it, palette.muted) }
                     } }
                     items(model.cardMatches, key = { "match:" + it.word("id") }) { match ->
                         CardRow(model, match, listOfNotNull(match.word("line"), match.word("alongside")), palette) { model.chooseCard(match) }
                     }
                     item { CardSearch(model, palette) }
                     item { CardCapture(model, palette, stringResource(R.string.cards_again)) }
-                    item { CardEnd(model, palette) }
+                    if (model.page.pane != "card-others") item { CardEnd(model, palette) }
                 }
                 CardStep.RESULT -> item { CardResult(model, scan, palette) }
                 CardStep.MESSAGE -> item { Label(scan.word("message").orEmpty(), palette.text) }
@@ -213,7 +217,22 @@ private val NativeViewsModel.shownLocale: Locale get() = Locale.forLanguageTag(d
     }
 }
 
-/** Nothing has a value until the person says which card, language and variant it is. */
+/** What the app took, with what else it could be behind it. The price follows the choice. */
+@Composable private fun CardMenu(model: NativeViewsModel, key: String, now: String?, words: List<String>, palette: NativePalette, shown: @Composable (String) -> String) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        val name = model.document.fieldLabel("scan", key); val text = shown(now.orEmpty())
+        NativeButton("$text ⌄", null, palette, !model.busy, description = "$name: $text") { open = true }
+        if (open) BarMenu(words.map { word -> BarItem(shown(word), checked = word == now) { if (word != now) model.changeCard(key, word) } }, palette) { open = false }
+    }
+}
+
+/** The variants the card was printed in, as the server lists them, with the chosen one; else all the form knows. */
+internal fun cardVariants(scan: JsonObject, known: List<String>): List<String> {
+    return (scan.words("variants").ifEmpty { known } + listOfNotNull(scan.word("variant"))).distinct()
+}
+
+/** An HMCards before 0.08.0: nothing has a value until the person says which card, language and variant it is. */
 @Composable private fun CardConfirm(model: NativeViewsModel, match: JsonObject, palette: NativePalette) {
     val action = model.document.action("match", "confirm")
     fun words(key: String) = action.objects("form").firstOrNull { it.word("key") == key }?.get("choices")?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
@@ -242,16 +261,23 @@ private val NativeViewsModel.shownLocale: Locale get() = Locale.forLanguageTag(d
     val language = scan.word("language")?.let { cardLanguage(it, model.shownLocale) }
     val variant = scan.word("variant")?.let { cardVariant(it) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val change = model.cardChange?.takeIf { scan.word("state") == "confirmed" }
+        fun words(key: String) = change!!.objects("form").firstOrNull { it.word("key") == key }?.get("choices")?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
         CardPicture(model, scan)
         Heading(scan.word("title").orEmpty(), palette)
-        Label(listOfNotNull(scan.word("set"), scan.word("number"), language, variant).joinToString(" · "), palette.muted)
+        Label((listOfNotNull(scan.word("set"), scan.word("number")) + if (change == null) listOfNotNull(language, variant) else emptyList()).joinToString(" · "), palette.muted)
         listOfNotNull(scan.word("alongside"), scan.word("shown_as")).forEach { Label(it, palette.muted) }
+        if (change != null) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CardMenu(model, "language", scan.word("language"), words("language"), palette) { cardLanguage(it, model.shownLocale) }
+                CardMenu(model, "variant", scan.word("variant"), cardVariants(scan, words("variant")), palette) { cardVariant(it) }
+            }
+        }
         scan.word("value")?.let { Heading(it, palette) }
         scan.word("value_note")?.let { Label(it, palette.muted) }
-        scan.word("description")?.let { Label(it, palette.text) }
-        for (key in listOf("types", "height", "weight", "evolution")) scan.word(key)?.let {
-            Label(model.document.fieldLabel("scan", key) + ": " + it, palette.text)
-        }
+        if (cardFolded(scan)) CardFold(scan.word("id") + "-about", stringResource(R.string.cards_about), palette) { CardFacts(model, scan, palette) }
+        else CardFacts(model, scan, palette)
         (scan["place"] as? JsonObject)?.let {
             Label(model.document.fieldLabel("scan", "place") + ": ${it.word("lat")} · ${it.word("lon")}", palette.text)
             PlaceButton(it, palette)
@@ -259,8 +285,31 @@ private val NativeViewsModel.shownLocale: Locale get() = Locale.forLanguageTag(d
         val saved = scan.word("card")
         if (saved != null) NativeButton(stringResource(R.string.cards_open), "archive", palette, !model.busy) { model.openCollected(saved) }
         else if (scan.word("state") == "confirmed") CardCollect(model, palette)
-        CardCapture(model, palette, stringResource(R.string.cards_next))
+        if (change != null) NativeButton(stringResource(R.string.cards_other), "search", palette, !model.busy) { model.otherCards() }
         CardEnd(model, palette)
+    }
+}
+
+/** A card's facts wait in a fold under its price. A Pokémon that is no card has no value, and all it has is shown. */
+internal fun cardFolded(scan: JsonObject) = scan.word("value") != null
+
+@Composable private fun CardFacts(model: NativeViewsModel, scan: JsonObject, palette: NativePalette) = Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    scan.word("description")?.let { Label(it, palette.text) }
+    for (key in listOf("types", "height", "weight", "evolution")) scan.word(key)?.let {
+        Label(model.document.fieldLabel("scan", key) + ": " + it, palette.text)
+    }
+}
+
+@Composable private fun CardFold(id: String, title: String, palette: NativePalette, content: @Composable () -> Unit) {
+    var open by rememberSaveable(id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { open = !open }
+            .semantics(mergeDescendants = true) { if (open) collapse { open = false; true } else expand { open = true; true } }
+            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BasicText(if (open) "⌄" else "›", Modifier.width(16.dp).clearAndSetSemantics {}, TextStyle(color = palette.muted, fontSize = 18.sp))
+            BasicText(title, Modifier.weight(1f), TextStyle(color = palette.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
+        }
+        if (open) content()
     }
 }
 

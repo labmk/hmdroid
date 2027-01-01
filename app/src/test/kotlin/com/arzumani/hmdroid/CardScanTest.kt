@@ -1,5 +1,6 @@
 package com.arzumani.hmdroid
 
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Locale
@@ -17,6 +18,20 @@ class CardScanTest {
         for (state in listOf("confirmed", "saved")) assertEquals(CardStep.RESULT, cardStep(state))
         assertEquals(CardStep.MESSAGE, cardStep("later"))
         assertEquals(CardStep.MESSAGE, cardStep(null))
+    }
+
+    @Test fun onlyAPricedOrUnpricedCardIsFolded() {
+        fun scan(value: JsonElement) = JsonObject(mapOf("state" to JsonPrimitive("saved"), "value" to value))
+        assertTrue(cardFolded(scan(JsonPrimitive("€0.05")))); assertTrue(cardFolded(scan(JsonPrimitive("No price available"))))
+        assertFalse(cardFolded(scan(JsonNull)))      // a Pokémon that is no card
+    }
+
+    @Test fun theVariantsOfTheCardAreOffered() {
+        val known = listOf("normal", "holo", "reverse holo")
+        fun scan(variants: List<String>?, own: String) = buildJsonObject { put("variant", own); variants?.let { put("variants", JsonArray(it.map(::JsonPrimitive))) } }
+        assertEquals(listOf("normal", "reverse holo"), cardVariants(scan(listOf("normal", "reverse holo"), "normal"), known))
+        assertEquals(listOf("normal", "holo"), cardVariants(scan(listOf("normal"), "holo"), known))
+        assertEquals(known, cardVariants(scan(null, "normal"), known)); assertEquals(known, cardVariants(scan(emptyList(), "normal"), known))
     }
 
     @Test fun aLanguageIsNamedInTheReadersOwn() {
